@@ -27,9 +27,15 @@ export class SourceOfTruthAdapter {
         create: true,
         update: true,
         delete: true,
+        optionSearch: true,
         fields: ['title', 'description', 'assignee', 'status', 'team', 'iteration'],
+        optionFields: ['assignee', 'team', 'iteration', 'status', 'priority'],
       },
     };
+  }
+
+  async searchOptions({ field, query = '', kind = '', id = '' } = {}) {
+    throw new Error(`${this.constructor.name} must implement searchOptions(${field})`);
   }
 
   async getTree(_filters) {

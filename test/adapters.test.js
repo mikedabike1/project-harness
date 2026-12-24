@@ -220,7 +220,7 @@ describe('Source of Truth Adapters', () => {
       if (url.includes('/api/v4/users')) {
         return jsonResponse([{ id: 7, name: 'Dana' }]);
       }
-      if (url.includes('/milestones?search=')) {
+      if (url.includes('/milestones')) {
         return jsonResponse([{ id: 55, title: 'Sprint 5' }]);
       }
       if (url.endsWith('/issues') && init.method === 'POST') {
@@ -287,5 +287,88 @@ describe('Source of Truth Adapters', () => {
     const adapter = new GitLabAdapter({ config: {} });
     assert.equal(adapter.configured, false);
     await assert.rejects(() => adapter.getTree(), (err) => err.statusCode === 503);
+  });
+
+  it('JiraAdapter serves 422 errors with valid options on unmatched user, sprint, or transition and supports searchOptions', async () => {
+    const fetchImpl = async (url) => {
+      if (url.includes('/rest/api/3/user/search?query=Nobody')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/rest/api/3/user/search')) {
+        return jsonResponse([{ accountId: 'a1', displayName: 'Alice', emailAddress: 'alice@example.com' }]);
+      }
+      if (url.includes('/rest/agile/1.0/board/7/sprint')) {
+        return jsonResponse({ values: [{ id: 10, name: 'Sprint 4', state: 'active' }, { id: 11, name: 'Sprint 5', state: 'future' }] });
+      }
+      if (url.includes('/rest/api/3/issue/PH-1/transitions')) {
+        return jsonResponse({ transitions: [{ id: '1', name: 'Move to QA', to: { name: 'In Review' } }] });
+      }
+      return jsonResponse({ issues: [] });
+    };
+
+    const adapter = new JiraAdapter({
+      config: { baseUrl: 'https://example.atlassian.net', email: 'a@b.com', apiToken: 'tok', projectKey: 'PH', boardId: '7' },
+      fetchImpl,
+    });
+
+    await assert.rejects(
+      () => adapter.createFeature({ title: 'X', assignee: 'Nobody', priority: 'medium', status: 'backlog' }),
+      (err) => err.statusCode === 422 && err.details?.field === 'assignee'
+    );
+
+    await assert.rejects(
+      () => adapter.createFeature({ title: 'X', iteration: 'Sprint 99', priority: 'medium', status: 'backlog' }),
+      (err) => err.statusCode === 422 && err.details?.validOptions.includes('Sprint 4')
+    );
+
+    await assert.rejects(
+      () => adapter.updateFeature('PH-1', { status: 'done' }),
+      (err) => err.statusCode === 422 && err.details?.validOptions.includes('In Review')
+    );
+
+    const sprintOpts = await adapter.searchOptions({ field: 'iteration', query: '5' });
+    assert.deepEqual(sprintOpts.map((o) => o.value), ['Sprint 5']);
+
+    const statusOpts = await adapter.searchOptions({ field: 'status', id: 'PH-1' });
+    assert.deepEqual(statusOpts.map((o) => o.value), ['In Review']);
+  });
+
+  it('GitLabAdapter serves 422 errors with valid options on unmatched user/milestone and supports searchOptions', async () => {
+    const fetchImpl = async (url) => {
+      if (url.includes('/api/v4/users?search=Nobody')) {
+        return jsonResponse([]);
+      }
+      if (url.includes('/api/v4/users')) {
+        return jsonResponse([{ id: 7, name: 'Dana', username: 'dana' }]);
+      }
+      if (url.includes('/milestones')) {
+        return jsonResponse([{ id: 55, title: 'Sprint 5', state: 'active' }]);
+      }
+      if (url.includes('/labels')) {
+        return jsonResponse([{ name: 'team::Platform' }, { name: 'team::Web' }, { name: 'type::task' }]);
+      }
+      return jsonResponse({ iid: 1, labels: [] });
+    };
+
+    const adapter = new GitLabAdapter({
+      config: { baseUrl: 'https://gitlab.example.com', token: 'tok', projectId: 'group/proj' },
+      fetchImpl,
+    });
+
+    await assert.rejects(
+      () => adapter.createTask({ title: 'X', assignee: 'Nobody', priority: 'medium', status: 'todo' }),
+      (err) => err.statusCode === 422 && err.details?.field === 'assignee'
+    );
+
+    await assert.rejects(
+      () => adapter.createTask({ title: 'X', iteration: 'Missing', priority: 'medium', status: 'todo' }),
+      (err) => err.statusCode === 422 && err.details?.validOptions.includes('Sprint 5')
+    );
+
+    const teamOpts = await adapter.searchOptions({ field: 'team' });
+    assert.deepEqual(teamOpts.map((o) => o.value), ['Platform', 'Web']);
+
+    const userOpts = await adapter.searchOptions({ field: 'assignee', query: 'da' });
+    assert.deepEqual(userOpts.map((o) => o.value), ['dana']);
   });
 });

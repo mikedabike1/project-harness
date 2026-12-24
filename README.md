@@ -94,7 +94,10 @@ Open **http://127.0.0.1:3000** in your browser.
 
 - `GET /api/health` — server health check and active source type
 - `GET /api/source` — active source-of-truth adapter metadata and supported fields
+- `GET /api/options?field=<field>&q=<query>&kind=<kind>&id=<id>` — search valid options within the active source (`assignee`, `team`, `iteration`, `status`, `priority`). Passing an Jira issue key in `id` with `field=status` returns live workflow transitions.
 - `GET /api/tree?search=&status=&priority=&iteration=` — full nested hierarchy, standalone tasks, and rollup stats
 - **Features**: `GET/POST /api/features`, `GET/PATCH/DELETE /api/features/:id`
 - **PBIs**: `GET/POST /api/pbis?feature_id=`, `GET/PATCH/DELETE /api/pbis/:id`
 - **Tasks**: `GET/POST /api/tasks?pbi_id=`, `GET/PATCH/DELETE /api/tasks/:id`
+
+Validation and unmatched remote reference errors (e.g. unknown Jira assignee, sprint, or transition; unknown GitLab assignee or milestone) fail loudly with HTTP `422` and include `{ error, details: { field, value, validOptions } }` so clients can surface valid choices directly.

@@ -71,6 +71,28 @@ export async function handleApiRequest(req, res, url, adapter) {
       return sendJson(res, 200, { source: adapter.getMetadata() });
     }
 
+    // Search valid field options within the active source of truth
+    if (method === 'GET' && pathname === '/api/options') {
+      const field = (url.searchParams.get('field') ?? '').trim().toLowerCase();
+      if (!field) {
+        throw new ValidationError(
+          'Query parameter "field" is required. Allowed: assignee, team, iteration, status, priority.',
+          400,
+          { validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+        );
+      }
+      const query = url.searchParams.get('q') ?? '';
+      const kind = url.searchParams.get('kind') ?? '';
+      const id = url.searchParams.get('id') ?? '';
+      const options = await adapter.searchOptions({ field, query, kind, id });
+      return sendJson(res, 200, {
+        source: adapter.type,
+        field,
+        query,
+        options,
+      });
+    }
+
     // Full hierarchy tree
     if (method === 'GET' && pathname === '/api/tree') {
       const tree = await adapter.getTree({
@@ -187,7 +209,9 @@ export async function handleApiRequest(req, res, url, adapter) {
     return sendJson(res, 404, { error: `Unknown API endpoint: ${method} ${pathname}` });
   } catch (err) {
     if (err instanceof ValidationError) {
-      return sendJson(res, err.statusCode, { error: err.message });
+      const payload = { error: err.message };
+      if (err.details) payload.details = err.details;
+      return sendJson(res, err.statusCode, payload);
     }
     console.error('[API error]', err);
     return sendJson(res, 500, { error: 'Internal server error.' });

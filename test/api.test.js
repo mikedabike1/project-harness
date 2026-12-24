@@ -151,6 +151,26 @@ describe('Project Harness REST API', () => {
     assert.equal(byIter.json.features[0].pbis.length, 1);
     assert.equal(byIter.json.standaloneTasks.length, 0);
 
+    // Search valid options within local source
+    const teamOpts = await req('GET', '/api/options?field=team&q=plat');
+    assert.equal(teamOpts.status, 200);
+    assert.equal(teamOpts.json.source, 'local');
+    assert.deepEqual(
+      teamOpts.json.options.map((o) => o.value),
+      ['Platform']
+    );
+
+    const iterOpts = await req('GET', '/api/options?field=iteration');
+    assert.equal(iterOpts.status, 200);
+    assert.deepEqual(
+      iterOpts.json.options.map((o) => o.value),
+      ['Sprint 1', 'Sprint 2']
+    );
+
+    const badOpts = await req('GET', '/api/options?field=unknown');
+    assert.equal(badOpts.status, 400);
+    assert.ok(Array.isArray(badOpts.json.details?.validOptions));
+
     // Validation error checks
     const badFeature = await req('POST', '/api/features', { title: '' });
     assert.equal(badFeature.status, 400);

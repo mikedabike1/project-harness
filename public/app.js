@@ -57,6 +57,7 @@ const els = {
   drawerCloseBtn: document.getElementById('drawer-close-btn'),
   drawerCancelBtn: document.getElementById('drawer-cancel-btn'),
   drawerDeleteBtn: document.getElementById('drawer-delete-btn'),
+  drawerError: document.getElementById('drawer-error'),
   editorForm: document.getElementById('editor-form'),
   editorFields: document.getElementById('editor-fields'),
   toastContainer: document.getElementById('toast-container'),
@@ -86,7 +87,10 @@ async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+    const err = new Error(data.error ?? `Request failed (${res.status})`);
+    err.status = res.status;
+    err.details = data.details ?? null;
+    throw err;
   }
   return data;
 }
@@ -427,8 +431,49 @@ function findItem(kind, id) {
   return null;
 }
 
+function clearDrawerError() {
+  els.drawerError.hidden = true;
+  els.drawerError.innerHTML = '';
+}
+
+function showDrawerError(err) {
+  const validOptions = Array.isArray(err?.details?.validOptions) ? err.details.validOptions : [];
+  const field = err?.details?.field ?? '';
+  const chipsHtml =
+    validOptions.length > 0 && field
+      ? `<div class="option-chips">
+           ${validOptions
+             .map(
+               (opt) =>
+                 `<button type="button" class="option-chip" data-apply-option-field="${esc(field)}" data-apply-option-value="${esc(opt)}">${esc(opt)}</button>`
+             )
+             .join('')}
+         </div>`
+      : '';
+  els.drawerError.innerHTML = `<div>${esc(err?.message ?? 'Save failed.')}</div>${chipsHtml}`;
+  els.drawerError.hidden = false;
+}
+
+async function loadFieldOptions(field, query = '') {
+  const listEl = document.getElementById(`opt-${field}`);
+  if (!listEl) return;
+  try {
+    const params = new URLSearchParams({ field, q: query });
+    const data = await api(`/api/options?${params.toString()}`);
+    listEl.innerHTML = (data.options ?? [])
+      .map(
+        (opt) =>
+          `<option value="${esc(opt.value)}">${esc(opt.meta ? `${opt.label} (${opt.meta})` : opt.label)}</option>`
+      )
+      .join('');
+  } catch {
+    // Keep typing responsive even if option lookup fails
+  }
+}
+
 function openDrawer({ kind, mode, item = null, defaults = {} }) {
   state.drawer = { kind, mode, item, defaults };
+  clearDrawerError();
 
   const kindLabel = kind === 'pbi' ? 'PBI' : kind.charAt(0).toUpperCase() + kind.slice(1);
   els.drawerKindBadge.textContent = mode === 'edit' && item?.key ? `${kindLabel} · ${item.key}` : kindLabel;
@@ -531,16 +576,19 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
     <div class="field-row">
       <div class="field">
         <label for="f-assignee">Assignee</label>
-        <input id="f-assignee" name="assignee" type="text" maxlength="120" value="${esc(v('assignee'))}" placeholder="Person or handle" />
+        <input id="f-assignee" name="assignee" type="text" list="opt-assignee" data-option-field="assignee" autocomplete="off" maxlength="120" value="${esc(v('assignee'))}" placeholder="Search or enter..." />
+        <datalist id="opt-assignee"></datalist>
       </div>
       <div class="field">
         <label for="f-team">Team</label>
-        <input id="f-team" name="team" type="text" maxlength="120" value="${esc(v('team'))}" placeholder="e.g. Platform" />
+        <input id="f-team" name="team" type="text" list="opt-team" data-option-field="team" autocomplete="off" maxlength="120" value="${esc(v('team'))}" placeholder="Search or enter..." />
+        <datalist id="opt-team"></datalist>
       </div>
     </div>
     <div class="field">
       <label for="f-iteration">Iteration / Sprint</label>
-      <input id="f-iteration" name="iteration" type="text" maxlength="120" value="${esc(v('iteration'))}" placeholder="e.g. Sprint 1" />
+      <input id="f-iteration" name="iteration" type="text" list="opt-iteration" data-option-field="iteration" autocomplete="off" maxlength="120" value="${esc(v('iteration'))}" placeholder="Search or enter..." />
+      <datalist id="opt-iteration"></datalist>
     </div>
     ${extraFields}
   `;
@@ -549,10 +597,15 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
   els.drawer.classList.add('open');
   els.drawer.setAttribute('aria-hidden', 'false');
   document.getElementById('f-title')?.focus();
+
+  void loadFieldOptions('assignee', '');
+  void loadFieldOptions('team', '');
+  void loadFieldOptions('iteration', '');
 }
 
 function closeDrawer() {
   state.drawer = null;
+  clearDrawerError();
   els.drawer.classList.remove('open');
   els.drawer.setAttribute('aria-hidden', 'true');
   els.drawerBackdrop.hidden = true;
@@ -566,6 +619,7 @@ function endpointFor(kind, id = null) {
 async function handleFormSubmit(event) {
   event.preventDefault();
   if (!state.drawer) return;
+  clearDrawerError();
 
   const { kind, mode, item } = state.drawer;
   const fd = new FormData(els.editorForm);
@@ -607,6 +661,7 @@ async function handleFormSubmit(event) {
     closeDrawer();
     await loadTree();
   } catch (err) {
+    showDrawerError(err);
     showToast(err.message, true);
   }
 }
@@ -629,6 +684,7 @@ async function handleDelete() {
     closeDrawer();
     await loadTree();
   } catch (err) {
+    showDrawerError(err);
     showToast(err.message, true);
   }
 }
@@ -732,6 +788,30 @@ els.drawerCancelBtn.addEventListener('click', closeDrawer);
 els.drawerBackdrop.addEventListener('click', closeDrawer);
 els.drawerDeleteBtn.addEventListener('click', handleDelete);
 els.editorForm.addEventListener('submit', handleFormSubmit);
+
+const optionTimers = {};
+els.editorFields.addEventListener('input', (event) => {
+  const input = event.target.closest('[data-option-field]');
+  if (!input) return;
+  const field = input.dataset.optionField;
+  clearTimeout(optionTimers[field]);
+  optionTimers[field] = setTimeout(() => {
+    void loadFieldOptions(field, input.value.trim());
+  }, 180);
+});
+
+els.drawerError.addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-apply-option-field]');
+  if (!chip) return;
+  const field = chip.dataset.applyOptionField;
+  const value = chip.dataset.applyOptionValue;
+  const target = els.editorForm.elements[field];
+  if (target) {
+    target.value = value;
+    target.focus();
+  }
+  clearDrawerError();
+});
 
 document.getElementById('main-content').addEventListener('click', async (event) => {
   const emptyAdd = event.target.closest('[data-empty-add-feature]');

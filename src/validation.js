@@ -6,10 +6,11 @@ import {
 } from './config.js';
 
 export class ValidationError extends Error {
-  constructor(message, statusCode = 400) {
+  constructor(message, statusCode = 400, details = null) {
     super(message);
     this.name = 'ValidationError';
     this.statusCode = statusCode;
+    this.details = details;
   }
 }
 

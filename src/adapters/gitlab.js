@@ -141,20 +141,122 @@ export class GitLabAdapter extends SourceOfTruthAdapter {
   async resolveAssigneeId(assignee) {
     if (!assignee) return [];
     const users = await this.request(
-      `/api/v4/users?search=${encodeURIComponent(assignee)}&per_page=1`
+      `/api/v4/users?search=${encodeURIComponent(assignee)}&per_page=10`
     );
-    return users?.[0]?.id ? [users[0].id] : [];
+    const list = Array.isArray(users) ? users : [];
+    const target = assignee.trim().toLowerCase();
+    const exact = list.find(
+      (u) =>
+        (u.username ?? '').toLowerCase() === target ||
+        (u.name ?? '').toLowerCase() === target
+    );
+    if (exact?.id) return [exact.id];
+    if (list.length === 1 && list[0]?.id) return [list[0].id];
+
+    const validOptions = list.map((u) => u.name || u.username).filter(Boolean);
+    throw new ValidationError(
+      validOptions.length > 0
+        ? `GitLab assignee "${assignee}" did not match uniquely. Valid matches: ${validOptions.join(', ')}.`
+        : `GitLab assignee "${assignee}" was not found. Use /api/options?field=assignee&q=... to search valid users.`,
+      422,
+      { field: 'assignee', value: assignee, validOptions }
+    );
+  }
+
+  async fetchProjectMilestones(search = '') {
+    const query = search ? `&search=${encodeURIComponent(search)}` : '';
+    const milestones = await this.request(
+      `${this.projectPath()}/milestones?per_page=50${query}`
+    );
+    return Array.isArray(milestones) ? milestones : [];
   }
 
   async resolveMilestoneId(iterationName) {
     if (!iterationName) return 0;
-    const milestones = await this.request(
-      `${this.projectPath()}/milestones?search=${encodeURIComponent(iterationName)}&per_page=20`
-    );
-    const match = (milestones ?? []).find(
+    const milestones = await this.fetchProjectMilestones();
+    const match = milestones.find(
       (m) => (m.title ?? '').toLowerCase() === iterationName.trim().toLowerCase()
     );
-    return match?.id ?? 0;
+    if (match?.id !== undefined) return match.id;
+
+    const validOptions = milestones.map((m) => m.title).filter(Boolean);
+    throw new ValidationError(
+      validOptions.length > 0
+        ? `GitLab milestone/iteration "${iterationName}" was not found. Valid milestones: ${validOptions.join(', ')}.`
+        : `GitLab milestone/iteration "${iterationName}" was not found and no milestones exist in this project.`,
+      422,
+      { field: 'iteration', value: iterationName, validOptions }
+    );
+  }
+
+  async searchOptions({ field, query = '', kind = '' } = {}) {
+    const q = String(query ?? '').trim().toLowerCase();
+    const filterByQuery = (items) =>
+      q
+        ? items.filter(
+            (opt) =>
+              opt.value.toLowerCase().includes(q) ||
+              opt.label.toLowerCase().includes(q)
+          )
+        : items;
+
+    if (field === 'assignee') {
+      const users = await this.request(
+        `/api/v4/users?search=${encodeURIComponent(query)}&per_page=20`
+      );
+      return (Array.isArray(users) ? users : []).map((u) => ({
+        value: u.username || u.name,
+        label: u.name ? `${u.name} (@${u.username})` : u.username,
+        id: u.id,
+      }));
+    }
+
+    if (field === 'iteration') {
+      const milestones = await this.fetchProjectMilestones(query);
+      return filterByQuery(
+        milestones.map((m) => ({
+          value: m.title,
+          label: m.title,
+          id: m.id,
+          meta: m.state ?? undefined,
+        }))
+      );
+    }
+
+    if (field === 'team') {
+      const labels = (await this.request(
+        `${this.projectPath()}/labels?search=${encodeURIComponent(this.config.teamPrefix)}&per_page=100`
+      )) ?? [];
+      const teams = (Array.isArray(labels) ? labels : [])
+        .map((l) => l.name ?? '')
+        .filter((name) => name.startsWith(this.config.teamPrefix))
+        .map((name) => name.slice(this.config.teamPrefix.length))
+        .filter(Boolean);
+      return filterByQuery(teams.map((t) => ({ value: t, label: t })));
+    }
+
+    if (field === 'status') {
+      const list =
+        kind === 'task'
+          ? ['todo', 'in_progress', 'blocked', 'done']
+          : ['backlog', 'planned', 'in_progress', 'review', 'done'];
+      return filterByQuery(list.map((value) => ({ value, label: value.replace('_', ' ') })));
+    }
+
+    if (field === 'priority') {
+      return filterByQuery(
+        ['low', 'medium', 'high', 'critical'].map((value) => ({
+          value,
+          label: value.charAt(0).toUpperCase() + value.slice(1),
+        }))
+      );
+    }
+
+    throw new ValidationError(
+      `Unsupported options field "${field}". Allowed: assignee, team, iteration, status, priority.`,
+      400,
+      { field, validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+    );
   }
 
   async buildIssuePayload(data, kind, existingLabels = []) {

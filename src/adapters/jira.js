@@ -229,16 +229,30 @@ export class JiraAdapter extends SourceOfTruthAdapter {
   async resolveAccountId(assignee) {
     if (!assignee) return null;
     const users = await this.request(
-      `/rest/api/3/user/search?query=${encodeURIComponent(assignee)}&maxResults=1`
+      `/rest/api/3/user/search?query=${encodeURIComponent(assignee)}&maxResults=10`
     );
-    return users?.[0]?.accountId ?? null;
+    const list = Array.isArray(users) ? users : [];
+    const target = assignee.trim().toLowerCase();
+    const exact = list.find(
+      (u) =>
+        (u.accountId ?? '').toLowerCase() === target ||
+        (u.displayName ?? '').toLowerCase() === target ||
+        (u.emailAddress ?? '').toLowerCase() === target
+    );
+    if (exact?.accountId) return exact.accountId;
+    if (list.length === 1 && list[0]?.accountId) return list[0].accountId;
+
+    const validOptions = list.map((u) => u.displayName || u.emailAddress || u.accountId).filter(Boolean);
+    throw new ValidationError(
+      validOptions.length > 0
+        ? `Jira assignee "${assignee}" did not match uniquely. Valid matches: ${validOptions.join(', ')}.`
+        : `Jira assignee "${assignee}" was not found. Use /api/options?field=assignee&q=... to search valid users.`,
+      422,
+      { field: 'assignee', value: assignee, validOptions }
+    );
   }
 
-  async resolveSprintId(iterationName) {
-    if (!iterationName) return null;
-    if (/^\d+$/.test(String(iterationName))) {
-      return Number(iterationName);
-    }
+  async fetchBoardSprints() {
     let boardId = this.config.boardId;
     if (!boardId) {
       const boards = await this.request(
@@ -246,12 +260,115 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       );
       boardId = boards?.values?.[0]?.id;
     }
-    if (!boardId) return null;
+    if (!boardId) return [];
     const sprints = await this.request(`/rest/agile/1.0/board/${boardId}/sprint?maxResults=50`);
-    const match = (sprints?.values ?? []).find(
+    return sprints?.values ?? [];
+  }
+
+  async resolveSprintId(iterationName) {
+    if (!iterationName) return null;
+    if (/^\d+$/.test(String(iterationName))) {
+      return Number(iterationName);
+    }
+    const sprints = await this.fetchBoardSprints();
+    const match = sprints.find(
       (s) => (s.name ?? '').toLowerCase() === iterationName.trim().toLowerCase()
     );
-    return match?.id ?? null;
+    if (match?.id !== undefined) return match.id;
+
+    const validOptions = sprints.map((s) => s.name).filter(Boolean);
+    throw new ValidationError(
+      validOptions.length > 0
+        ? `Jira sprint "${iterationName}" was not found. Valid sprints: ${validOptions.join(', ')}.`
+        : `Jira sprint "${iterationName}" was not found and no sprints are available on the configured board.`,
+      422,
+      { field: 'iteration', value: iterationName, validOptions }
+    );
+  }
+
+  async searchOptions({ field, query = '', kind = '', id = '' } = {}) {
+    const q = String(query ?? '').trim().toLowerCase();
+    const filterByQuery = (items) =>
+      q
+        ? items.filter(
+            (opt) =>
+              opt.value.toLowerCase().includes(q) ||
+              opt.label.toLowerCase().includes(q)
+          )
+        : items;
+
+    if (field === 'assignee') {
+      const users = await this.request(
+        `/rest/api/3/user/search?query=${encodeURIComponent(query)}&maxResults=20`
+      );
+      return (Array.isArray(users) ? users : []).map((u) => ({
+        value: u.displayName || u.emailAddress || u.accountId,
+        label: u.displayName || u.emailAddress || u.accountId,
+        id: u.accountId,
+        meta: u.emailAddress ?? undefined,
+      }));
+    }
+
+    if (field === 'iteration') {
+      const sprints = await this.fetchBoardSprints();
+      return filterByQuery(
+        sprints.map((s) => ({
+          value: s.name,
+          label: s.name,
+          id: s.id,
+          meta: s.state ?? undefined,
+        }))
+      );
+    }
+
+    if (field === 'team') {
+      const issues = await this.fetchProjectIssues();
+      const teams = new Set();
+      for (const issue of issues) {
+        const team = extractTeam(issue?.fields?.[this.config.teamField]);
+        if (team) teams.add(team);
+      }
+      return filterByQuery(
+        [...teams]
+          .sort((a, b) => a.localeCompare(b))
+          .map((t) => ({ value: t, label: t }))
+      );
+    }
+
+    if (field === 'status') {
+      if (id) {
+        const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}/transitions`);
+        const transitions = res?.transitions ?? [];
+        return filterByQuery(
+          transitions.map((t) => ({
+            value: t.to?.name ?? t.name,
+            label: t.name,
+            id: t.id,
+            meta: t.to?.statusCategory?.name ?? undefined,
+          }))
+        );
+      }
+      const list =
+        kind === 'task'
+          ? ['todo', 'in_progress', 'blocked', 'done']
+          : ['backlog', 'planned', 'in_progress', 'review', 'done'];
+      return filterByQuery(list.map((value) => ({ value, label: value.replace('_', ' ') })));
+    }
+
+    if (field === 'priority') {
+      return filterByQuery(
+        ['low', 'medium', 'high', 'critical'].map((value) => ({
+          value,
+          label: value.charAt(0).toUpperCase() + value.slice(1),
+        }))
+      );
+    }
+
+    throw new ValidationError(
+      `Unsupported options field "${field}". Allowed: assignee, team, iteration, status, priority.`,
+      400,
+      { field, validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+    );
   }
 
   async buildFieldsPayload(data, kind, { isCreate = false } = {}) {
@@ -277,9 +394,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         fields.assignee = null;
       } else {
         const accountId = await this.resolveAccountId(data.assignee);
-        if (accountId) {
-          fields.assignee = { accountId };
-        }
+        fields.assignee = { accountId };
       }
     }
 
@@ -292,9 +407,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         fields[this.config.sprintField] = null;
       } else {
         const sprintId = await this.resolveSprintId(data.iteration);
-        if (sprintId !== null) {
-          fields[this.config.sprintField] = sprintId;
-        }
+        fields[this.config.sprintField] = sprintId;
       }
     }
 
@@ -329,7 +442,16 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`);
     const transitions = res?.transitions ?? [];
     const match = transitions.find((t) => matchesTransition(targetStatus, t));
-    if (!match) return;
+    if (!match) {
+      const validOptions = transitions.map((t) => t.to?.name ?? t.name).filter(Boolean);
+      throw new ValidationError(
+        validOptions.length > 0
+          ? `No Jira transition on ${issueKey} matches status "${targetStatus}". Valid transitions: ${validOptions.join(', ')}.`
+          : `No Jira transitions are available for ${issueKey} to reach status "${targetStatus}".`,
+        422,
+        { field: 'status', value: targetStatus, issueKey, validOptions }
+      );
+    }
     await this.request(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, {
       method: 'POST',
       body: { transition: { id: match.id } },

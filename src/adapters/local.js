@@ -1,4 +1,11 @@
-import { DB_PATH } from '../config.js';
+import {
+  DB_PATH,
+  FEATURE_STATUSES,
+  PBI_STATUSES,
+  PRIORITIES,
+  STATUS_LABELS,
+  TASK_STATUSES,
+} from '../config.js';
 import { getWorkspaceTree, nowIso, openDatabase } from '../db.js';
 import { ValidationError, parseId } from '../validation.js';
 import { SourceOfTruthAdapter } from './base.js';
@@ -38,6 +45,64 @@ export class LocalSqliteAdapter extends SourceOfTruthAdapter {
     if (!row) {
       throw new ValidationError(`${label} not found.`, 404);
     }
+  }
+
+  async searchOptions({ field, query = '', kind = '' } = {}) {
+    const q = String(query ?? '').trim().toLowerCase();
+    const filterByQuery = (items) =>
+      q
+        ? items.filter(
+            (opt) =>
+              opt.value.toLowerCase().includes(q) ||
+              opt.label.toLowerCase().includes(q)
+          )
+        : items;
+
+    if (field === 'status') {
+      const list =
+        kind === 'task'
+          ? TASK_STATUSES
+          : kind === 'pbi'
+            ? PBI_STATUSES
+            : FEATURE_STATUSES;
+      return filterByQuery(
+        list.map((value) => ({ value, label: STATUS_LABELS[value] ?? value }))
+      );
+    }
+
+    if (field === 'priority') {
+      return filterByQuery(
+        PRIORITIES.map((value) => ({
+          value,
+          label: value.charAt(0).toUpperCase() + value.slice(1),
+        }))
+      );
+    }
+
+    if (field === 'assignee' || field === 'team' || field === 'iteration') {
+      const rows = this.db
+        .prepare(
+          `SELECT DISTINCT ${field} AS val FROM (
+             SELECT ${field} FROM features
+             UNION
+             SELECT ${field} FROM pbis
+             UNION
+             SELECT ${field} FROM tasks
+           )
+           WHERE TRIM(${field}) <> ''
+           ORDER BY LOWER(${field}) ASC`
+        )
+        .all();
+      return filterByQuery(
+        rows.map((r) => ({ value: r.val, label: r.val }))
+      );
+    }
+
+    throw new ValidationError(
+      `Unsupported options field "${field}". Allowed: assignee, team, iteration, status, priority.`,
+      400,
+      { field, validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+    );
   }
 
   async getTree(filters = {}) {
