@@ -20,6 +20,13 @@ export function openDatabase(dbPath = DB_PATH) {
   return db;
 }
 
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
 export function migrate(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS features (
@@ -31,6 +38,9 @@ export function migrate(db) {
                   CHECK (status IN ('backlog', 'planned', 'in_progress', 'review', 'done')),
       priority    TEXT NOT NULL DEFAULT 'medium'
                   CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+      assignee    TEXT NOT NULL DEFAULT '',
+      team        TEXT NOT NULL DEFAULT '',
+      iteration   TEXT NOT NULL DEFAULT '',
       target_date TEXT,
       sort_order  INTEGER NOT NULL DEFAULT 0,
       created_at  TEXT NOT NULL,
@@ -48,6 +58,9 @@ export function migrate(db) {
                           CHECK (status IN ('backlog', 'planned', 'in_progress', 'review', 'done')),
       priority            TEXT NOT NULL DEFAULT 'medium'
                           CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+      assignee            TEXT NOT NULL DEFAULT '',
+      team                TEXT NOT NULL DEFAULT '',
+      iteration           TEXT NOT NULL DEFAULT '',
       story_points        INTEGER,
       sort_order          INTEGER NOT NULL DEFAULT 0,
       created_at          TEXT NOT NULL,
@@ -66,6 +79,8 @@ export function migrate(db) {
       priority       TEXT NOT NULL DEFAULT 'medium'
                      CHECK (priority IN ('low', 'medium', 'high', 'critical')),
       assignee       TEXT NOT NULL DEFAULT '',
+      team           TEXT NOT NULL DEFAULT '',
+      iteration      TEXT NOT NULL DEFAULT '',
       estimate_hours REAL,
       sort_order     INTEGER NOT NULL DEFAULT 0,
       created_at     TEXT NOT NULL,
@@ -79,40 +94,46 @@ export function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_pbis_status ON pbis(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
   `);
+
+  // Safe additive migrations for existing databases created before adapter fields
+  ensureColumn(db, 'features', 'assignee', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'features', 'team', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'features', 'iteration', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'pbis', 'assignee', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'pbis', 'team', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'pbis', 'iteration', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'tasks', 'team', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'tasks', 'iteration', "TEXT NOT NULL DEFAULT ''");
 }
 
 export function nowIso() {
   return new Date().toISOString();
 }
 
-export function getWorkspaceTree(db, { search = '', status = '', priority = '' } = {}) {
-  const features = db
-    .prepare('SELECT * FROM features ORDER BY sort_order ASC, id ASC')
-    .all();
-  const pbis = db
-    .prepare('SELECT * FROM pbis ORDER BY sort_order ASC, id ASC')
-    .all();
-  const tasks = db
-    .prepare('SELECT * FROM tasks ORDER BY sort_order ASC, id ASC')
-    .all();
-
+export function buildTreeFromCollections(
+  { features = [], pbis = [], tasks = [] },
+  { search = '', status = '', priority = '', iteration = '' } = {}
+) {
   const tasksByPbi = new Map();
   const standaloneTasks = [];
 
   for (const task of tasks) {
-    if (task.pbi_id === null || task.pbi_id === undefined) {
+    if (task.pbi_id === null || task.pbi_id === undefined || task.pbi_id === '') {
       standaloneTasks.push(task);
     } else {
-      if (!tasksByPbi.has(task.pbi_id)) {
-        tasksByPbi.set(task.pbi_id, []);
+      const pbiKey = String(task.pbi_id);
+      if (!tasksByPbi.has(pbiKey)) {
+        tasksByPbi.set(pbiKey, []);
       }
-      tasksByPbi.get(task.pbi_id).push(task);
+      tasksByPbi.get(pbiKey).push(task);
     }
   }
 
   const pbisByFeature = new Map();
   for (const pbi of pbis) {
-    const pbiTasks = tasksByPbi.get(pbi.id) ?? [];
+    const pbiTasks = tasksByPbi.get(String(pbi.id)) ?? [];
     const doneCount = pbiTasks.filter((t) => t.status === 'done').length;
     const enrichedPbi = {
       ...pbi,
@@ -122,22 +143,19 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
         taskDoneCount: doneCount,
       },
     };
-    if (!pbisByFeature.has(pbi.feature_id)) {
-      pbisByFeature.set(pbi.feature_id, []);
+    const fKey = String(pbi.feature_id);
+    if (!pbisByFeature.has(fKey)) {
+      pbisByFeature.set(fKey, []);
     }
-    pbisByFeature.get(pbi.feature_id).push(enrichedPbi);
+    pbisByFeature.get(fKey).push(enrichedPbi);
   }
 
   const q = search.trim().toLowerCase();
-  const matchesFilters = (item, kind) => {
+  const iterFilter = iteration.trim().toLowerCase();
+  const matchesFilters = (item) => {
     if (priority && item.priority !== priority) return false;
-    if (status) {
-      if (kind === 'task') {
-        if (item.status !== status) return false;
-      } else if (item.status !== status) {
-        return false;
-      }
-    }
+    if (status && item.status !== status) return false;
+    if (iterFilter && (item.iteration ?? '').trim().toLowerCase() !== iterFilter) return false;
     if (q) {
       const hay = [
         item.key,
@@ -145,6 +163,8 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
         item.description,
         item.acceptance_criteria,
         item.assignee,
+        item.team,
+        item.iteration,
       ]
         .filter(Boolean)
         .join(' ')
@@ -154,29 +174,29 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
     return true;
   };
 
-  const hasFilter = Boolean(q || status || priority);
+  const hasFilter = Boolean(q || status || priority || iterFilter);
 
   const enrichedFeatures = [];
   for (const feature of features) {
-    const allPbis = pbisByFeature.get(feature.id) ?? [];
+    const allPbis = pbisByFeature.get(String(feature.id)) ?? [];
     const totalTasks = allPbis.reduce((sum, p) => sum + p.metrics.taskCount, 0);
     const totalTasksDone = allPbis.reduce((sum, p) => sum + p.metrics.taskDoneCount, 0);
     const totalPoints = allPbis.reduce((sum, p) => sum + (p.story_points ?? 0), 0);
 
     let filteredPbis = allPbis;
     if (hasFilter) {
-      const featureSelfMatches = matchesFilters(feature, 'feature');
+      const featureSelfMatches = matchesFilters(feature);
       filteredPbis = allPbis
         .map((pbi) => {
-          const pbiSelfMatches = matchesFilters(pbi, 'pbi');
-          const matchingTasks = pbi.tasks.filter((t) => matchesFilters(t, 'task'));
+          const pbiSelfMatches = matchesFilters(pbi);
+          const matchingTasks = pbi.tasks.filter((t) => matchesFilters(t));
           if (pbiSelfMatches) {
             return pbi;
           }
           if (matchingTasks.length > 0) {
             return { ...pbi, tasks: matchingTasks };
           }
-          if (featureSelfMatches && !status && !priority) {
+          if (featureSelfMatches && !status && !priority && !iterFilter) {
             return pbi;
           }
           return null;
@@ -202,8 +222,22 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
   }
 
   const filteredStandaloneTasks = hasFilter
-    ? standaloneTasks.filter((t) => matchesFilters(t, 'task'))
+    ? standaloneTasks.filter((t) => matchesFilters(t))
     : standaloneTasks;
+
+  const iterationSet = new Set();
+  for (const item of [...features, ...pbis, ...tasks]) {
+    if (item.iteration && item.iteration.trim()) {
+      iterationSet.add(item.iteration.trim());
+    }
+  }
+
+  const teamSet = new Set();
+  for (const item of [...features, ...pbis, ...tasks]) {
+    if (item.team && item.team.trim()) {
+      teamSet.add(item.team.trim());
+    }
+  }
 
   const stats = {
     features: {
@@ -224,6 +258,8 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
       blocked: tasks.filter((t) => t.status === 'blocked').length,
       standalone: standaloneTasks.length,
     },
+    iterations: [...iterationSet].sort((a, b) => a.localeCompare(b)),
+    teams: [...teamSet].sort((a, b) => a.localeCompare(b)),
   };
 
   return {
@@ -231,4 +267,18 @@ export function getWorkspaceTree(db, { search = '', status = '', priority = '' }
     standaloneTasks: filteredStandaloneTasks,
     stats,
   };
+}
+
+export function getWorkspaceTree(db, filters = {}) {
+  const features = db
+    .prepare('SELECT * FROM features ORDER BY sort_order ASC, id ASC')
+    .all();
+  const pbis = db
+    .prepare('SELECT * FROM pbis ORDER BY sort_order ASC, id ASC')
+    .all();
+  const tasks = db
+    .prepare('SELECT * FROM tasks ORDER BY sort_order ASC, id ASC')
+    .all();
+
+  return buildTreeFromCollections({ features, pbis, tasks }, filters);
 }

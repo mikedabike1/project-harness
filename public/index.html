@@ -34,7 +34,10 @@
             </svg>
           </div>
           <div>
-            <h1 class="brand-title">Project Harness</h1>
+            <div class="brand-title-row">
+              <h1 class="brand-title">Project Harness</h1>
+              <span id="source-badge" class="source-badge" hidden>Local SQLite</span>
+            </div>
             <p class="brand-subtitle">Features &rarr; PBIs &rarr; Tasks</p>
           </div>
         </div>
@@ -109,6 +112,10 @@
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
+          </select>
+
+          <select id="iteration-filter" class="filter-select" aria-label="Filter by iteration">
+            <option value="">All iterations</option>
           </select>
 
           <button type="button" id="expand-collapse-btn" class="btn btn-ghost">Collapse all</button>

@@ -21,6 +21,20 @@ export function parseId(raw, label = 'ID') {
   return num;
 }
 
+export function parseRefId(raw, label = 'ID') {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new ValidationError(`Invalid ${label}: cannot be empty.`);
+    }
+    return trimmed;
+  }
+  throw new ValidationError(`Invalid ${label}.`);
+}
+
 function asTrimmedString(value, fieldName, { required = false, maxLength = 200 } = {}) {
   if (value === undefined || value === null) {
     if (required) throw new ValidationError(`${fieldName} is required.`);
@@ -80,6 +94,17 @@ function asOptionalDate(value, fieldName) {
   return value.trim();
 }
 
+function applySharedFields(body, data, { maxLength = 120 } = {}) {
+  const assignee = asTrimmedString(body.assignee, 'assignee', { maxLength });
+  if (assignee !== undefined) data.assignee = assignee;
+
+  const team = asTrimmedString(body.team, 'team', { maxLength });
+  if (team !== undefined) data.team = team;
+
+  const iteration = asTrimmedString(body.iteration, 'iteration', { maxLength });
+  if (iteration !== undefined) data.iteration = iteration;
+}
+
 export function validateFeatureInput(body, { partial = false } = {}) {
   const data = {};
   const title = asTrimmedString(body.title, 'title', { required: !partial, maxLength: 180 });
@@ -95,6 +120,8 @@ export function validateFeatureInput(body, { partial = false } = {}) {
     data.priority = asEnum(body.priority, PRIORITIES, 'priority', partial ? undefined : 'medium');
   }
 
+  applySharedFields(body, data);
+
   const targetDate = asOptionalDate(body.target_date, 'target_date');
   if (targetDate !== undefined) data.target_date = targetDate;
 
@@ -107,7 +134,7 @@ export function validateFeatureInput(body, { partial = false } = {}) {
 export function validatePbiInput(body, { partial = false } = {}) {
   const data = {};
   if (!partial || body.feature_id !== undefined) {
-    data.feature_id = parseId(body.feature_id, 'feature_id');
+    data.feature_id = parseRefId(body.feature_id, 'feature_id');
   }
 
   const title = asTrimmedString(body.title, 'title', { required: !partial, maxLength: 180 });
@@ -128,6 +155,8 @@ export function validatePbiInput(body, { partial = false } = {}) {
     data.priority = asEnum(body.priority, PRIORITIES, 'priority', partial ? undefined : 'medium');
   }
 
+  applySharedFields(body, data);
+
   const storyPoints = asOptionalInteger(body.story_points, 'story_points', { min: 0, max: 200 });
   if (storyPoints !== undefined) data.story_points = storyPoints;
 
@@ -143,7 +172,7 @@ export function validateTaskInput(body, { partial = false } = {}) {
     if (body.pbi_id === null || body.pbi_id === '') {
       data.pbi_id = null;
     } else {
-      data.pbi_id = parseId(body.pbi_id, 'pbi_id');
+      data.pbi_id = parseRefId(body.pbi_id, 'pbi_id');
     }
   } else if (!partial) {
     data.pbi_id = null;
@@ -162,8 +191,7 @@ export function validateTaskInput(body, { partial = false } = {}) {
     data.priority = asEnum(body.priority, PRIORITIES, 'priority', partial ? undefined : 'medium');
   }
 
-  const assignee = asTrimmedString(body.assignee, 'assignee', { maxLength: 100 });
-  if (assignee !== undefined) data.assignee = assignee;
+  applySharedFields(body, data);
 
   const estimateHours = asOptionalFloat(body.estimate_hours, 'estimate_hours', {
     min: 0,

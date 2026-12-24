@@ -1,22 +1,38 @@
 # Project Harness
 
-An all-in-one project tracking webserver, web app, and embedded SQLite database for organizing **Features**, **PBIs** (Product Backlog Items), and **Tasks**.
+An all-in-one project tracking webserver, web app, and pluggable **Source of Truth** backend for organizing **Features**, **PBIs** (Product Backlog Items), and **Tasks**.
 
 Designed as a clean, zero-dependency Node.js 22 foundation that can later host agentic harness workflows. Agentic features are intentionally left out for now.
 
 ## Stack
 
 - **Webserver**: Node.js 22 built-in `node:http` (serves both `/api/*` and static frontend assets from `public/`)
-- **Database**: Embedded SQLite via Node.js 22 built-in `node:sqlite` (stored at `data/project-harness.db` with WAL mode and foreign-key cascades)
+- **Source of Truth Adapters** (`src/adapters/`):
+  - `local` (**default**): Embedded SQLite via Node.js 22 built-in `node:sqlite` (`data/project-harness.db` with WAL mode and foreign-key cascades)
+  - `jira`: Jira Cloud REST API v3 + Agile API (Epics → Stories → Sub-tasks)
+  - `gitlab`: GitLab REST API v4 (scoped type/parent/status/team/priority labels + milestones/iterations)
 - **Web App**: Vanilla HTML, CSS, and ES-module JavaScript — no build step required
 - **Tests**: Node.js built-in test runner (`node --test`)
+
+## Unified Fields
+
+All three adapters pass through the core project-tracking fields on **Features**, **PBIs**, and **Tasks**:
+
+- `title`
+- `description`
+- `assignee` (assignment)
+- `status`
+- `team` (team assignment)
+- `iteration` (sprint / iteration name)
+
+Additional hierarchy fields: `priority`, `target_date` (features), `acceptance_criteria` & `story_points` (PBIs), `estimate_hours` (tasks).
 
 ## Quick Start
 
 Requires **Node.js 22.5+**.
 
 ```bash
-# Start the server (creates data/project-harness.db automatically)
+# Start with Local SQLite (default)
 npm start
 
 # Optional: populate sample Features, PBIs, and Tasks
@@ -25,36 +41,60 @@ npm run seed
 # Development mode (auto-reloads on file changes)
 npm run dev
 
-# Run API integration tests
+# Run API and adapter tests
 npm test
 ```
 
 Open **http://127.0.0.1:3000** in your browser.
 
-### Environment Variables
+## Configuration
+
+### Common
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `3000` | Port for the HTTP server |
 | `HOST` | `127.0.0.1` | Host interface to bind |
-| `DB_PATH` | `data/project-harness.db` | Path to the SQLite database file |
+| `SOURCE_OF_TRUTH` | `local` | Active adapter: `local`, `jira`, or `gitlab` |
+| `DB_PATH` | `data/project-harness.db` | SQLite file path (when `SOURCE_OF_TRUTH=local`) |
 
-## Data Model
+### Jira Adapter (`SOURCE_OF_TRUTH=jira`)
 
-```
-Feature (FEA-x)
- └── PBI (PBI-x)      [belongs to a Feature; ON DELETE CASCADE]
-      └── Task (TSK-x) [belongs to a PBI, or nullable for standalone tasks]
-```
+| Variable | Default | Description |
+| --- | --- | --- |
+| `JIRA_BASE_URL` | — | Jira instance URL (e.g. `https://your-org.atlassian.net`) |
+| `JIRA_EMAIL` | — | Atlassian account email |
+| `JIRA_API_TOKEN` | — | Atlassian API token |
+| `JIRA_PROJECT_KEY` | — | Target Jira project key (e.g. `PH`) |
+| `JIRA_BOARD_ID` | auto | Optional Agile board ID for sprint lookups |
+| `JIRA_FEATURE_ISSUE_TYPE` | `Epic` | Issue type mapped to Features |
+| `JIRA_PBI_ISSUE_TYPE` | `Story` | Issue type mapped to PBIs |
+| `JIRA_TASK_ISSUE_TYPE` | `Sub-task` | Issue type mapped to Tasks |
+| `JIRA_SPRINT_FIELD` | `customfield_10020` | Custom field ID for Sprint / Iteration |
+| `JIRA_TEAM_FIELD` | `customfield_10001` | Custom field ID for Team |
+| `JIRA_STORY_POINTS_FIELD` | `customfield_10016` | Custom field ID for Story Points |
 
-- **Features**: title, description, status (`backlog`, `planned`, `in_progress`, `review`, `done`), priority, target date
-- **PBIs**: parent feature, title, description, acceptance criteria, status, priority, story points
-- **Tasks**: optional parent PBI, title, description, status (`todo`, `in_progress`, `blocked`, `done`), priority, assignee, estimate hours
+### GitLab Adapter (`SOURCE_OF_TRUTH=gitlab`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GITLAB_BASE_URL` | `https://gitlab.com` | GitLab instance URL |
+| `GITLAB_TOKEN` | — | GitLab personal/project access token |
+| `GITLAB_PROJECT_ID` | — | Numeric project ID or URL-encoded path (`group/project`) |
+| `GITLAB_GROUP_ID` | — | Optional group ID |
+| `GITLAB_FEATURE_LABEL` | `type::feature` | Label identifying Feature issues |
+| `GITLAB_PBI_LABEL` | `type::pbi` | Label identifying PBI issues |
+| `GITLAB_TASK_LABEL` | `type::task` | Label identifying Task issues |
+| `GITLAB_STATUS_PREFIX` | `status::` | Scoped label prefix for status |
+| `GITLAB_PRIORITY_PREFIX` | `priority::` | Scoped label prefix for priority |
+| `GITLAB_TEAM_PREFIX` | `team::` | Scoped label prefix for team assignment |
+| `GITLAB_PARENT_PREFIX` | `parent::` | Scoped label prefix linking child issues to parent IID |
 
 ## REST API
 
-- `GET /api/health` — server health check
-- `GET /api/tree?search=&status=&priority=` — full nested hierarchy, standalone tasks, and rollup stats
+- `GET /api/health` — server health check and active source type
+- `GET /api/source` — active source-of-truth adapter metadata and supported fields
+- `GET /api/tree?search=&status=&priority=&iteration=` — full nested hierarchy, standalone tasks, and rollup stats
 - **Features**: `GET/POST /api/features`, `GET/PATCH/DELETE /api/features/:id`
 - **PBIs**: `GET/POST /api/pbis?feature_id=`, `GET/PATCH/DELETE /api/pbis/:id`
 - **Tasks**: `GET/POST /api/tasks?pbi_id=`, `GET/PATCH/DELETE /api/tasks/:id`

@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createAdapter } from './adapters/index.js';
 import { handleApiRequest } from './api.js';
-import { DB_PATH, HOST, PORT, PUBLIC_DIR } from './config.js';
-import { openDatabase } from './db.js';
+import { DB_PATH, HOST, PORT, PUBLIC_DIR, SOURCE_OF_TRUTH } from './config.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -31,7 +31,6 @@ function serveStatic(req, res, url) {
 
   let filePath = resolved;
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    // SPA fallback for client routes without file extensions
     if (!path.extname(reqPath)) {
       filePath = path.join(PUBLIC_DIR, 'index.html');
     } else {
@@ -54,14 +53,18 @@ function serveStatic(req, res, url) {
   fs.createReadStream(filePath).pipe(res);
 }
 
-export function createAppServer({ dbPath = DB_PATH } = {}) {
-  const db = openDatabase(dbPath);
+export function createAppServer({
+  source = SOURCE_OF_TRUTH,
+  dbPath = DB_PATH,
+  adapter: customAdapter = null,
+} = {}) {
+  const adapter = customAdapter ?? createAdapter({ source, dbPath });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
     if (url.pathname.startsWith('/api/')) {
-      await handleApiRequest(req, res, url, db);
+      await handleApiRequest(req, res, url, adapter);
       return;
     }
 
@@ -75,23 +78,22 @@ export function createAppServer({ dbPath = DB_PATH } = {}) {
   });
 
   server.on('close', () => {
-    try {
-      db.close();
-    } catch {
-      // Ignore if already closed
-    }
+    void adapter.close();
   });
 
-  return { server, db };
+  return { server, adapter, db: adapter.db ?? null };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
-  const { server } = createAppServer({ dbPath: DB_PATH });
+  const { server, adapter } = createAppServer({ source: SOURCE_OF_TRUTH, dbPath: DB_PATH });
   server.listen(PORT, HOST, () => {
+    const meta = adapter.getMetadata();
     console.log(`Project Harness listening on http://${HOST}:${PORT}`);
-    console.log(`SQLite database: ${DB_PATH}`);
+    console.log(`Source of truth: ${meta.label} (${meta.type})`);
+    if (meta.database) console.log(`SQLite database: ${meta.database}`);
+    if (meta.baseUrl) console.log(`Remote endpoint: ${meta.baseUrl}`);
   });
 
   const shutdown = () => {

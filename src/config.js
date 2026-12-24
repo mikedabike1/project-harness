@@ -14,6 +14,36 @@ export const DB_PATH = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
   : path.join(DATA_DIR, 'project-harness.db');
 
+export const SOURCE_OF_TRUTH = (process.env.SOURCE_OF_TRUTH ?? 'local').trim().toLowerCase();
+
+export const JIRA_CONFIG = {
+  baseUrl: process.env.JIRA_BASE_URL ?? '',
+  email: process.env.JIRA_EMAIL ?? '',
+  apiToken: process.env.JIRA_API_TOKEN ?? '',
+  projectKey: process.env.JIRA_PROJECT_KEY ?? '',
+  boardId: process.env.JIRA_BOARD_ID ?? '',
+  featureIssueType: process.env.JIRA_FEATURE_ISSUE_TYPE ?? 'Epic',
+  pbiIssueType: process.env.JIRA_PBI_ISSUE_TYPE ?? 'Story',
+  taskIssueType: process.env.JIRA_TASK_ISSUE_TYPE ?? 'Sub-task',
+  sprintField: process.env.JIRA_SPRINT_FIELD ?? 'customfield_10020',
+  teamField: process.env.JIRA_TEAM_FIELD ?? 'customfield_10001',
+  storyPointsField: process.env.JIRA_STORY_POINTS_FIELD ?? 'customfield_10016',
+};
+
+export const GITLAB_CONFIG = {
+  baseUrl: process.env.GITLAB_BASE_URL ?? 'https://gitlab.com',
+  token: process.env.GITLAB_TOKEN ?? '',
+  projectId: process.env.GITLAB_PROJECT_ID ?? '',
+  groupId: process.env.GITLAB_GROUP_ID ?? '',
+  featureLabel: process.env.GITLAB_FEATURE_LABEL ?? 'type::feature',
+  pbiLabel: process.env.GITLAB_PBI_LABEL ?? 'type::pbi',
+  taskLabel: process.env.GITLAB_TASK_LABEL ?? 'type::task',
+  statusPrefix: process.env.GITLAB_STATUS_PREFIX ?? 'status::',
+  priorityPrefix: process.env.GITLAB_PRIORITY_PREFIX ?? 'priority::',
+  teamPrefix: process.env.GITLAB_TEAM_PREFIX ?? 'team::',
+  parentPrefix: process.env.GITLAB_PARENT_PREFIX ?? 'parent::',
+};
+
 export const FEATURE_STATUSES = ['backlog', 'planned', 'in_progress', 'review', 'done'];
 export const PBI_STATUSES = ['backlog', 'planned', 'in_progress', 'review', 'done'];
 export const TASK_STATUSES = ['todo', 'in_progress', 'blocked', 'done'];

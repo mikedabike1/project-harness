@@ -503,6 +503,18 @@ body {
   border-radius: 4px;
 }
 
+.meta-pill-team {
+  color: #1e40af;
+  background: #eff6ff;
+  border-color: #dbeafe;
+}
+
+.meta-pill-iteration {
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #ccfbf1;
+}
+
 .priority-dot {
   display: inline-flex;
   align-items: center;

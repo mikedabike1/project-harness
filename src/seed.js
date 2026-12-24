@@ -11,20 +11,20 @@ export function seedDatabase(db) {
   const now = nowIso();
 
   const insertFeature = db.prepare(`
-    INSERT INTO features (title, description, status, priority, target_date, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO features (title, description, status, priority, assignee, team, iteration, target_date, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const setFeatureKey = db.prepare(`UPDATE features SET key = 'FEA-' || id WHERE id = ?`);
 
   const insertPbi = db.prepare(`
-    INSERT INTO pbis (feature_id, title, description, acceptance_criteria, status, priority, story_points, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO pbis (feature_id, title, description, acceptance_criteria, status, priority, assignee, team, iteration, story_points, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const setPbiKey = db.prepare(`UPDATE pbis SET key = 'PBI-' || id WHERE id = ?`);
 
   const insertTask = db.prepare(`
-    INSERT INTO tasks (pbi_id, title, description, status, priority, assignee, estimate_hours, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO tasks (pbi_id, title, description, status, priority, assignee, team, iteration, estimate_hours, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const setTaskKey = db.prepare(`UPDATE tasks SET key = 'TSK-' || id WHERE id = ?`);
 
@@ -34,6 +34,9 @@ export function seedDatabase(db) {
       f.description,
       f.status,
       f.priority,
+      f.assignee ?? '',
+      f.team ?? '',
+      f.iteration ?? '',
       f.target_date ?? null,
       f.sort_order ?? 0,
       now,
@@ -50,6 +53,9 @@ export function seedDatabase(db) {
         p.acceptance_criteria ?? '',
         p.status,
         p.priority,
+        p.assignee ?? '',
+        p.team ?? '',
+        p.iteration ?? '',
         p.story_points ?? null,
         pIdx,
         now,
@@ -66,6 +72,8 @@ export function seedDatabase(db) {
           t.status,
           t.priority,
           t.assignee ?? '',
+          t.team ?? '',
+          t.iteration ?? '',
           t.estimate_hours ?? null,
           tIdx,
           now,
@@ -82,6 +90,9 @@ export function seedDatabase(db) {
       description: 'Define the relational data model and APIs for Features, PBIs, and Tasks.',
       status: 'in_progress',
       priority: 'critical',
+      assignee: 'Alex',
+      team: 'Platform',
+      iteration: 'Sprint 1',
       target_date: '2027-01-15',
       sort_order: 0,
     },
@@ -93,20 +104,27 @@ export function seedDatabase(db) {
           '- Foreign keys enabled on every connection\n- Deleting a Feature cascades to its PBIs and Tasks\n- Automatic readable keys (FEA-1, PBI-1, TSK-1)',
         status: 'done',
         priority: 'high',
+        assignee: 'Alex',
+        team: 'Platform',
+        iteration: 'Sprint 1',
         story_points: 3,
         tasks: [
           {
             title: 'Create tables and indexes in src/db.js',
             status: 'done',
             priority: 'high',
-            assignee: 'Platform',
+            assignee: 'Alex',
+            team: 'Platform',
+            iteration: 'Sprint 1',
             estimate_hours: 2,
           },
           {
             title: 'Verify cascade delete behavior in unit tests',
             status: 'done',
             priority: 'medium',
-            assignee: 'QA',
+            assignee: 'Sam',
+            team: 'QA',
+            iteration: 'Sprint 1',
             estimate_hours: 1.5,
           },
         ],
@@ -118,20 +136,27 @@ export function seedDatabase(db) {
           '- /api/tree returns nested hierarchy with rollup metrics\n- Validation returns 400 with actionable error messages',
         status: 'in_progress',
         priority: 'high',
+        assignee: 'Jordan',
+        team: 'Platform',
+        iteration: 'Sprint 1',
         story_points: 5,
         tasks: [
           {
             title: 'Implement feature and PBI endpoints',
             status: 'done',
             priority: 'high',
-            assignee: 'Backend',
+            assignee: 'Jordan',
+            team: 'Platform',
+            iteration: 'Sprint 1',
             estimate_hours: 3,
           },
           {
             title: 'Support moving tasks between PBIs',
             status: 'in_progress',
             priority: 'medium',
-            assignee: 'Backend',
+            assignee: 'Jordan',
+            team: 'Platform',
+            iteration: 'Sprint 2',
             estimate_hours: 2,
           },
         ],
@@ -145,6 +170,9 @@ export function seedDatabase(db) {
       description: 'Clean web app for browsing, filtering, and editing Features, PBIs, and Tasks.',
       status: 'planned',
       priority: 'high',
+      assignee: 'Taylor',
+      team: 'Web',
+      iteration: 'Sprint 2',
       target_date: '2027-02-01',
       sort_order: 1,
     },
@@ -153,23 +181,30 @@ export function seedDatabase(db) {
         title: 'Collapsible hierarchy tree view',
         description: 'Scan Features, expand child PBIs, and inspect task progress rollups in one place.',
         acceptance_criteria:
-          '- Inline status dropdowns update SQLite immediately\n- Progress bars reflect completed child tasks',
+          '- Inline status dropdowns update immediately\n- Progress bars reflect completed child tasks',
         status: 'in_progress',
         priority: 'high',
+        assignee: 'Taylor',
+        team: 'Web',
+        iteration: 'Sprint 2',
         story_points: 5,
         tasks: [
           {
             title: 'Build feature and PBI row templates',
             status: 'done',
             priority: 'high',
-            assignee: 'Frontend',
+            assignee: 'Taylor',
+            team: 'Web',
+            iteration: 'Sprint 2',
             estimate_hours: 3,
           },
           {
             title: 'Add live search and priority filters',
             status: 'todo',
             priority: 'medium',
-            assignee: 'Frontend',
+            assignee: 'Taylor',
+            team: 'Web',
+            iteration: 'Sprint 2',
             estimate_hours: 2.5,
           },
         ],
@@ -181,13 +216,18 @@ export function seedDatabase(db) {
           '- Shows To Do, In Progress, Blocked, and Done columns\n- Clicking any card opens the detail editor',
         status: 'planned',
         priority: 'medium',
+        assignee: 'Morgan',
+        team: 'Web',
+        iteration: 'Sprint 2',
         story_points: 3,
         tasks: [
           {
             title: 'Render task columns with counts',
             status: 'todo',
             priority: 'medium',
-            assignee: 'Frontend',
+            assignee: 'Morgan',
+            team: 'Web',
+            iteration: 'Sprint 2',
             estimate_hours: 2,
           },
         ],
@@ -201,6 +241,9 @@ export function seedDatabase(db) {
       description: 'Keep local project data portable and easy to archive.',
       status: 'backlog',
       priority: 'low',
+      assignee: '',
+      team: 'Platform',
+      iteration: 'Backlog',
       target_date: null,
       sort_order: 2,
     },
@@ -211,12 +254,18 @@ export function seedDatabase(db) {
         acceptance_criteria: '- Exports features, PBIs, and tasks with stable keys',
         status: 'backlog',
         priority: 'low',
+        assignee: '',
+        team: 'Platform',
+        iteration: 'Backlog',
         story_points: 2,
         tasks: [
           {
             title: 'Design export payload schema',
             status: 'todo',
             priority: 'low',
+            assignee: '',
+            team: 'Platform',
+            iteration: 'Backlog',
             estimate_hours: 1,
           },
         ],
@@ -224,7 +273,6 @@ export function seedDatabase(db) {
     ]
   );
 
-  // One standalone task to demonstrate unparented tasks
   const standaloneInfo = insertTask.run(
     null,
     'Document local backup command in README',
@@ -232,6 +280,8 @@ export function seedDatabase(db) {
     'todo',
     'low',
     'Docs',
+    'Platform',
+    'Sprint 1',
     0.5,
     0,
     now,

@@ -22,8 +22,9 @@ const PRIORITIES = [
 
 const state = {
   view: 'hierarchy',
+  source: null,
   tree: { features: [], standaloneTasks: [], stats: null },
-  filters: { search: '', status: '', priority: '' },
+  filters: { search: '', status: '', priority: '', iteration: '' },
   expandedFeatures: new Set(),
   expandedPbis: new Set(),
   initializedExpansion: false,
@@ -31,6 +32,7 @@ const state = {
 };
 
 const els = {
+  sourceBadge: document.getElementById('source-badge'),
   statFeatures: document.getElementById('stat-features'),
   statPbis: document.getElementById('stat-pbis'),
   statTasks: document.getElementById('stat-tasks'),
@@ -38,6 +40,7 @@ const els = {
   searchInput: document.getElementById('search-input'),
   statusFilter: document.getElementById('status-filter'),
   priorityFilter: document.getElementById('priority-filter'),
+  iterationFilter: document.getElementById('iteration-filter'),
   clearFiltersBtn: document.getElementById('clear-filters-btn'),
   expandCollapseBtn: document.getElementById('expand-collapse-btn'),
   hierarchyView: document.getElementById('hierarchy-view'),
@@ -93,16 +96,20 @@ async function loadTree() {
   if (state.filters.search.trim()) params.set('search', state.filters.search.trim());
   if (state.filters.status) params.set('status', state.filters.status);
   if (state.filters.priority) params.set('priority', state.filters.priority);
+  if (state.filters.iteration) params.set('iteration', state.filters.iteration);
 
   const query = params.toString();
   const data = await api(`/api/tree${query ? `?${query}` : ''}`);
   state.tree = data;
+  if (data.source) {
+    state.source = data.source;
+  }
 
   if (!state.initializedExpansion) {
     for (const f of data.features) {
-      state.expandedFeatures.add(f.id);
+      state.expandedFeatures.add(String(f.id));
       for (const p of f.pbis) {
-        state.expandedPbis.add(p.id);
+        state.expandedPbis.add(String(p.id));
       }
     }
     state.initializedExpansion = true;
@@ -119,7 +126,7 @@ function renderStatusSelect(kind, id, currentStatus) {
         `<option value="${s.value}"${s.value === currentStatus ? ' selected' : ''}>${s.label}</option>`
     )
     .join('');
-  return `<select class="status-select status-${esc(currentStatus)}" data-inline-status="${kind}" data-id="${id}" aria-label="Status">${options}</select>`;
+  return `<select class="status-select status-${esc(currentStatus)}" data-inline-status="${kind}" data-id="${esc(id)}" aria-label="Status">${options}</select>`;
 }
 
 function renderPriority(priority) {
@@ -127,7 +134,29 @@ function renderPriority(priority) {
   return `<span class="priority-dot priority-${esc(priority)}">${esc(label)}</span>`;
 }
 
+function renderWorkItemMeta(item) {
+  const pills = [];
+  if (item.team) {
+    pills.push(`<span class="meta-pill meta-pill-team" title="Team">${esc(item.team)}</span>`);
+  }
+  if (item.iteration) {
+    pills.push(
+      `<span class="meta-pill meta-pill-iteration" title="Iteration / Sprint">${esc(item.iteration)}</span>`
+    );
+  }
+  if (item.assignee) {
+    pills.push(`<span class="meta-pill" title="Assignee">${esc(item.assignee)}</span>`);
+  }
+  return pills.join('');
+}
+
 function renderStats() {
+  if (state.source) {
+    els.sourceBadge.textContent = state.source.label ?? state.source.type;
+    els.sourceBadge.className = `source-badge ${state.source.type ?? 'local'}`;
+    els.sourceBadge.hidden = false;
+  }
+
   const s = state.tree.stats;
   if (!s) return;
   els.statFeatures.textContent = `${s.features.done} / ${s.features.total}`;
@@ -135,14 +164,28 @@ function renderStats() {
   els.statTasks.textContent = `${s.tasks.done} / ${s.tasks.total}`;
   els.statPoints.textContent = `${s.pbis.storyPoints}`;
 
+  // Sync dynamic iteration options
+  const iterations = s.iterations ?? [];
+  const currentIter = state.filters.iteration;
+  const iterOptions = ['<option value="">All iterations</option>'].concat(
+    iterations.map(
+      (it) =>
+        `<option value="${esc(it)}"${it === currentIter ? ' selected' : ''}>${esc(it)}</option>`
+    )
+  );
+  els.iterationFilter.innerHTML = iterOptions.join('');
+
   const hasFilters = Boolean(
-    state.filters.search.trim() || state.filters.status || state.filters.priority
+    state.filters.search.trim() ||
+      state.filters.status ||
+      state.filters.priority ||
+      state.filters.iteration
   );
   els.clearFiltersBtn.hidden = !hasFilters;
 
   const allExpanded =
     state.tree.features.length > 0 &&
-    state.tree.features.every((f) => state.expandedFeatures.has(f.id));
+    state.tree.features.every((f) => state.expandedFeatures.has(String(f.id)));
   els.expandCollapseBtn.textContent = allExpanded ? 'Collapse all' : 'Expand all';
   els.expandCollapseBtn.hidden = state.view !== 'hierarchy';
 }
@@ -150,16 +193,16 @@ function renderStats() {
 function renderTaskRow(task, { standalone = false } = {}) {
   const isDone = task.status === 'done';
   return `
-    <div class="task-row${standalone ? ' standalone' : ''}${isDone ? ' is-done' : ''}" data-task-id="${task.id}">
-      <button type="button" class="task-check${isDone ? ' checked' : ''}" data-toggle-task="${task.id}" data-current-status="${esc(task.status)}" aria-label="${isDone ? 'Mark task as to do' : 'Mark task as done'}">
+    <div class="task-row${standalone ? ' standalone' : ''}${isDone ? ' is-done' : ''}" data-task-id="${esc(task.id)}">
+      <button type="button" class="task-check${isDone ? ' checked' : ''}" data-toggle-task="${esc(task.id)}" data-current-status="${esc(task.status)}" aria-label="${isDone ? 'Mark task as to do' : 'Mark task as done'}">
         ${isDone ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : ''}
       </button>
       <span class="key-badge key-task">${esc(task.key)}</span>
-      <div class="row-main" data-edit-kind="task" data-edit-id="${task.id}">
+      <div class="row-main" data-edit-kind="task" data-edit-id="${esc(task.id)}">
         <span class="task-title">${esc(task.title)}</span>
       </div>
       <div class="row-meta">
-        ${task.assignee ? `<span class="meta-pill">${esc(task.assignee)}</span>` : ''}
+        ${renderWorkItemMeta(task)}
         ${task.estimate_hours !== null && task.estimate_hours !== undefined ? `<span class="meta-pill">${task.estimate_hours}h</span>` : ''}
         ${renderPriority(task.priority)}
         ${renderStatusSelect('task', task.id, task.status)}
@@ -171,7 +214,10 @@ function renderTaskRow(task, { standalone = false } = {}) {
 function renderHierarchy() {
   const { features, standaloneTasks } = state.tree;
   const hasFilters = Boolean(
-    state.filters.search.trim() || state.filters.status || state.filters.priority
+    state.filters.search.trim() ||
+      state.filters.status ||
+      state.filters.priority ||
+      state.filters.iteration
   );
 
   if (features.length === 0 && standaloneTasks.length === 0) {
@@ -187,7 +233,8 @@ function renderHierarchy() {
 
   const featureHtml = features
     .map((feature) => {
-      const isExpanded = hasFilters || state.expandedFeatures.has(feature.id);
+      const fId = String(feature.id);
+      const isExpanded = hasFilters || state.expandedFeatures.has(fId);
       const taskTotal = feature.metrics.taskCount;
       const taskDone = feature.metrics.taskDoneCount;
       const pct = taskTotal > 0 ? Math.round((taskDone / taskTotal) * 100) : 0;
@@ -196,17 +243,18 @@ function renderHierarchy() {
         ? feature.pbis.length === 0
           ? `<div class="empty-children">
                <span>No PBIs under this feature yet.</span>
-               <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${feature.id}">+ Add PBI</button>
+               <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${esc(feature.id)}">+ Add PBI</button>
              </div>`
           : `<div class="pbi-list">
               ${feature.pbis
                 .map((pbi) => {
-                  const pbiExpanded = hasFilters || state.expandedPbis.has(pbi.id);
+                  const pId = String(pbi.id);
+                  const pbiExpanded = hasFilters || state.expandedPbis.has(pId);
                   const tasksHtml = pbiExpanded
                     ? pbi.tasks.length === 0
                       ? `<div class="empty-children task-empty">
                            <span>No tasks under this PBI yet.</span>
-                           <button type="button" class="btn btn-ghost btn-xs" data-add-task="${pbi.id}">+ Add Task</button>
+                           <button type="button" class="btn btn-ghost btn-xs" data-add-task="${esc(pbi.id)}">+ Add Task</button>
                          </div>`
                       : `<div class="task-list">${pbi.tasks.map((t) => renderTaskRow(t)).join('')}</div>`
                     : '';
@@ -214,20 +262,21 @@ function renderHierarchy() {
                   return `
                     <div class="pbi-group">
                       <div class="pbi-row">
-                        <button type="button" class="chevron-btn${pbiExpanded ? ' rotated' : ''}" data-toggle-pbi="${pbi.id}" aria-label="Toggle PBI">
+                        <button type="button" class="chevron-btn${pbiExpanded ? ' rotated' : ''}" data-toggle-pbi="${esc(pbi.id)}" aria-label="Toggle PBI">
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
                         </button>
                         <span class="key-badge key-pbi">${esc(pbi.key)}</span>
-                        <div class="row-main" data-edit-kind="pbi" data-edit-id="${pbi.id}">
+                        <div class="row-main" data-edit-kind="pbi" data-edit-id="${esc(pbi.id)}">
                           <span class="pbi-title">${esc(pbi.title)}</span>
                           ${pbi.description ? `<span class="row-subtitle">${esc(pbi.description)}</span>` : ''}
                         </div>
                         <div class="row-meta">
+                          ${renderWorkItemMeta(pbi)}
                           ${pbi.story_points !== null && pbi.story_points !== undefined ? `<span class="meta-pill">${pbi.story_points} pt</span>` : ''}
                           <span class="progress-label">${pbi.metrics.taskDoneCount}/${pbi.metrics.taskCount} tasks</span>
                           ${renderPriority(pbi.priority)}
                           ${renderStatusSelect('pbi', pbi.id, pbi.status)}
-                          <button type="button" class="btn btn-ghost btn-xs" data-add-task="${pbi.id}">+ Task</button>
+                          <button type="button" class="btn btn-ghost btn-xs" data-add-task="${esc(pbi.id)}">+ Task</button>
                         </div>
                       </div>
                       ${tasksHtml}
@@ -241,15 +290,16 @@ function renderHierarchy() {
       return `
         <article class="feature-card${isExpanded ? ' expanded' : ''}">
           <div class="feature-row">
-            <button type="button" class="chevron-btn${isExpanded ? ' rotated' : ''}" data-toggle-feature="${feature.id}" aria-label="Toggle feature">
+            <button type="button" class="chevron-btn${isExpanded ? ' rotated' : ''}" data-toggle-feature="${esc(feature.id)}" aria-label="Toggle feature">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
             </button>
             <span class="key-badge key-feature">${esc(feature.key)}</span>
-            <div class="row-main" data-edit-kind="feature" data-edit-id="${feature.id}">
+            <div class="row-main" data-edit-kind="feature" data-edit-id="${esc(feature.id)}">
               <span class="feature-title">${esc(feature.title)}</span>
               ${feature.description ? `<span class="row-subtitle">${esc(feature.description)}</span>` : ''}
             </div>
             <div class="row-meta">
+              ${renderWorkItemMeta(feature)}
               ${feature.target_date ? `<span class="meta-pill">${esc(feature.target_date)}</span>` : ''}
               <div class="progress-group" title="${pct}% of tasks completed">
                 <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
@@ -257,7 +307,7 @@ function renderHierarchy() {
               </div>
               ${renderPriority(feature.priority)}
               ${renderStatusSelect('feature', feature.id, feature.status)}
-              <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${feature.id}">+ PBI</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${esc(feature.id)}">+ PBI</button>
             </div>
           </div>
           ${pbisHtml}
@@ -307,7 +357,7 @@ function renderBoard() {
     const cards = items
       .map(
         (task) => `
-          <div class="board-card" data-edit-kind="task" data-edit-id="${task.id}">
+          <div class="board-card" data-edit-kind="task" data-edit-id="${esc(task.id)}">
             <div class="board-card-top">
               <span class="key-badge key-task">${esc(task.key)}</span>
               ${renderPriority(task.priority)}
@@ -316,7 +366,7 @@ function renderBoard() {
             <div class="board-card-parent">${esc(task.parentLabel)}</div>
             <div class="board-card-bottom">
               <div>
-                ${task.assignee ? `<span class="meta-pill">${esc(task.assignee)}</span>` : ''}
+                ${renderWorkItemMeta(task)}
                 ${task.estimate_hours !== null && task.estimate_hours !== undefined ? `<span class="meta-pill">${task.estimate_hours}h</span>` : ''}
               </div>
               ${renderStatusSelect('task', task.id, task.status)}
@@ -354,13 +404,13 @@ function render() {
 }
 
 function findItem(kind, id) {
-  const numId = Number(id);
+  const key = String(id);
   if (kind === 'feature') {
-    return state.tree.features.find((f) => f.id === numId) ?? null;
+    return state.tree.features.find((f) => String(f.id) === key) ?? null;
   }
   if (kind === 'pbi') {
     for (const f of state.tree.features) {
-      const p = f.pbis.find((x) => x.id === numId);
+      const p = f.pbis.find((x) => String(x.id) === key);
       if (p) return p;
     }
     return null;
@@ -368,11 +418,11 @@ function findItem(kind, id) {
   if (kind === 'task') {
     for (const f of state.tree.features) {
       for (const p of f.pbis) {
-        const t = p.tasks.find((x) => x.id === numId);
+        const t = p.tasks.find((x) => String(x.id) === key);
         if (t) return t;
       }
     }
-    return state.tree.standaloneTasks.find((t) => t.id === numId) ?? null;
+    return state.tree.standaloneTasks.find((t) => String(t.id) === key) ?? null;
   }
   return null;
 }
@@ -415,7 +465,7 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
     const featureOptions = state.tree.features
       .map(
         (f) =>
-          `<option value="${f.id}"${Number(v('feature_id')) === f.id ? ' selected' : ''}>${esc(f.key)} — ${esc(f.title)}</option>`
+          `<option value="${esc(f.id)}"${String(v('feature_id')) === String(f.id) ? ' selected' : ''}>${esc(f.key)} — ${esc(f.title)}</option>`
       )
       .join('');
     extraFields = `
@@ -441,7 +491,7 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
     for (const f of state.tree.features) {
       for (const p of f.pbis) {
         pbiOptions.push(
-          `<option value="${p.id}"${Number(v('pbi_id')) === p.id ? ' selected' : ''}>${esc(f.key)} / ${esc(p.key)} — ${esc(p.title)}</option>`
+          `<option value="${esc(p.id)}"${String(v('pbi_id')) === String(p.id) ? ' selected' : ''}>${esc(f.key)} / ${esc(p.key)} — ${esc(p.title)}</option>`
         );
       }
     }
@@ -452,15 +502,9 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
           ${pbiOptions.join('')}
         </select>
       </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="f-assignee">Assignee</label>
-          <input id="f-assignee" name="assignee" type="text" maxlength="100" value="${esc(v('assignee'))}" placeholder="Name or team" />
-        </div>
-        <div class="field">
-          <label for="f-estimate">Estimate (hours)</label>
-          <input id="f-estimate" name="estimate_hours" type="number" min="0" max="1000" step="0.5" value="${esc(v('estimate_hours'))}" placeholder="e.g. 2.5" />
-        </div>
+      <div class="field">
+        <label for="f-estimate">Estimate (hours)</label>
+        <input id="f-estimate" name="estimate_hours" type="number" min="0" max="1000" step="0.5" value="${esc(v('estimate_hours'))}" placeholder="e.g. 2.5" />
       </div>
     `;
   }
@@ -484,6 +528,20 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
         <select id="f-priority" name="priority">${priorityOptions}</select>
       </div>
     </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="f-assignee">Assignee</label>
+        <input id="f-assignee" name="assignee" type="text" maxlength="120" value="${esc(v('assignee'))}" placeholder="Person or handle" />
+      </div>
+      <div class="field">
+        <label for="f-team">Team</label>
+        <input id="f-team" name="team" type="text" maxlength="120" value="${esc(v('team'))}" placeholder="e.g. Platform" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="f-iteration">Iteration / Sprint</label>
+      <input id="f-iteration" name="iteration" type="text" maxlength="120" value="${esc(v('iteration'))}" placeholder="e.g. Sprint 1" />
+    </div>
     ${extraFields}
   `;
 
@@ -502,7 +560,7 @@ function closeDrawer() {
 
 function endpointFor(kind, id = null) {
   const base = kind === 'feature' ? '/api/features' : kind === 'pbi' ? '/api/pbis' : '/api/tasks';
-  return id === null ? base : `${base}/${id}`;
+  return id === null ? base : `${base}/${encodeURIComponent(id)}`;
 }
 
 async function handleFormSubmit(event) {
@@ -514,11 +572,10 @@ async function handleFormSubmit(event) {
   const payload = Object.fromEntries(fd.entries());
 
   if (kind === 'pbi') {
-    payload.feature_id = Number(payload.feature_id);
     payload.story_points = payload.story_points === '' ? null : Number(payload.story_points);
   }
   if (kind === 'task') {
-    payload.pbi_id = payload.pbi_id === '' ? null : Number(payload.pbi_id);
+    payload.pbi_id = payload.pbi_id === '' ? null : payload.pbi_id;
     payload.estimate_hours = payload.estimate_hours === '' ? null : Number(payload.estimate_hours);
   }
   if (kind === 'feature') {
@@ -531,13 +588,13 @@ async function handleFormSubmit(event) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      if (kind === 'feature' && res.feature?.id) {
-        state.expandedFeatures.add(res.feature.id);
-      } else if (kind === 'pbi' && res.pbi?.id) {
-        state.expandedFeatures.add(res.pbi.feature_id);
-        state.expandedPbis.add(res.pbi.id);
+      if (kind === 'feature' && res.feature?.id !== undefined) {
+        state.expandedFeatures.add(String(res.feature.id));
+      } else if (kind === 'pbi' && res.pbi?.id !== undefined) {
+        state.expandedFeatures.add(String(res.pbi.feature_id));
+        state.expandedPbis.add(String(res.pbi.id));
       } else if (kind === 'task' && res.task?.pbi_id) {
-        state.expandedPbis.add(res.task.pbi_id);
+        state.expandedPbis.add(String(res.task.pbi_id));
       }
       showToast(`Created ${kind === 'pbi' ? 'PBI' : kind}.`);
     } else {
@@ -638,26 +695,32 @@ els.priorityFilter.addEventListener('change', () => {
   loadTree().catch((err) => showToast(err.message, true));
 });
 
+els.iterationFilter.addEventListener('change', () => {
+  state.filters.iteration = els.iterationFilter.value;
+  loadTree().catch((err) => showToast(err.message, true));
+});
+
 els.clearFiltersBtn.addEventListener('click', () => {
-  state.filters = { search: '', status: '', priority: '' };
+  state.filters = { search: '', status: '', priority: '', iteration: '' };
   els.searchInput.value = '';
   els.statusFilter.value = '';
   els.priorityFilter.value = '';
+  els.iterationFilter.value = '';
   loadTree().catch((err) => showToast(err.message, true));
 });
 
 els.expandCollapseBtn.addEventListener('click', () => {
   const allExpanded =
     state.tree.features.length > 0 &&
-    state.tree.features.every((f) => state.expandedFeatures.has(f.id));
+    state.tree.features.every((f) => state.expandedFeatures.has(String(f.id)));
   if (allExpanded) {
     state.expandedFeatures.clear();
     state.expandedPbis.clear();
   } else {
     for (const f of state.tree.features) {
-      state.expandedFeatures.add(f.id);
+      state.expandedFeatures.add(String(f.id));
       for (const p of f.pbis) {
-        state.expandedPbis.add(p.id);
+        state.expandedPbis.add(String(p.id));
       }
     }
   }
@@ -679,7 +742,7 @@ document.getElementById('main-content').addEventListener('click', async (event) 
 
   const toggleFeature = event.target.closest('[data-toggle-feature]');
   if (toggleFeature) {
-    const id = Number(toggleFeature.dataset.toggleFeature);
+    const id = String(toggleFeature.dataset.toggleFeature);
     if (state.expandedFeatures.has(id)) state.expandedFeatures.delete(id);
     else state.expandedFeatures.add(id);
     render();
@@ -688,7 +751,7 @@ document.getElementById('main-content').addEventListener('click', async (event) 
 
   const togglePbi = event.target.closest('[data-toggle-pbi]');
   if (togglePbi) {
-    const id = Number(togglePbi.dataset.togglePbi);
+    const id = String(togglePbi.dataset.togglePbi);
     if (state.expandedPbis.has(id)) state.expandedPbis.delete(id);
     else state.expandedPbis.add(id);
     render();
@@ -700,28 +763,27 @@ document.getElementById('main-content').addEventListener('click', async (event) 
     openDrawer({
       kind: 'pbi',
       mode: 'create',
-      defaults: { feature_id: Number(addPbiBtn.dataset.addPbi) },
+      defaults: { feature_id: addPbiBtn.dataset.addPbi },
     });
     return;
   }
 
   const addTaskBtn = event.target.closest('[data-add-task]');
   if (addTaskBtn) {
-    const raw = addTaskBtn.dataset.addTask;
     openDrawer({
       kind: 'task',
       mode: 'create',
-      defaults: { pbi_id: raw === '' ? '' : Number(raw) },
+      defaults: { pbi_id: addTaskBtn.dataset.addTask },
     });
     return;
   }
 
   const toggleTask = event.target.closest('[data-toggle-task]');
   if (toggleTask) {
-    const id = Number(toggleTask.dataset.toggleTask);
+    const id = toggleTask.dataset.toggleTask;
     const nextStatus = toggleTask.dataset.currentStatus === 'done' ? 'todo' : 'done';
     try {
-      await api(`/api/tasks/${id}`, {
+      await api(`/api/tasks/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       });
@@ -732,7 +794,6 @@ document.getElementById('main-content').addEventListener('click', async (event) 
     return;
   }
 
-  // Ignore clicks inside inline status selects
   if (event.target.closest('[data-inline-status]')) {
     return;
   }
@@ -751,7 +812,7 @@ document.getElementById('main-content').addEventListener('change', async (event)
   const select = event.target.closest('[data-inline-status]');
   if (!select) return;
   const kind = select.dataset.inlineStatus;
-  const id = Number(select.dataset.id);
+  const id = select.dataset.id;
   const status = select.value;
   try {
     await api(endpointFor(kind, id), {
