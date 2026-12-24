@@ -1,0 +1,25 @@
+{
+  "name": "project-harness",
+  "version": "0.1.0",
+  "description": "All-in-one project tracking webserver, web app, and SQLite database for managing Features, PBIs, and Tasks.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "seed": "node --disable-warning=ExperimentalWarning src/seed.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "keywords": [
+    "project-tracking",
+    "sqlite",
+    "webapp",
+    "features",
+    "pbi",
+    "tasks"
+  ],
+  "license": "MIT"
+}
