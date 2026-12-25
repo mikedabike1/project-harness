@@ -25,9 +25,10 @@ const state = {
   source: null,
   tree: { features: [], standaloneTasks: [], stats: null },
   filters: { search: '', status: '', priority: '', iteration: '' },
-  expandedFeatures: new Set(),
-  expandedPbis: new Set(),
-  initializedExpansion: false,
+  drillLevel: 0, // 0: features, 1: pbis, 2: tasks
+  selectedFeatureId: null,
+  selectedPbiId: null,
+  expandedTile: null, // { kind, id, stage: 'summary' | 'full', descriptionDraft?: string }
   drawer: null, // { kind, mode: 'create'|'edit', item, defaults }
 };
 
@@ -42,7 +43,6 @@ const els = {
   priorityFilter: document.getElementById('priority-filter'),
   iterationFilter: document.getElementById('iteration-filter'),
   clearFiltersBtn: document.getElementById('clear-filters-btn'),
-  expandCollapseBtn: document.getElementById('expand-collapse-btn'),
   hierarchyView: document.getElementById('hierarchy-view'),
   boardView: document.getElementById('board-view'),
   viewHierarchyBtn: document.getElementById('view-hierarchy-btn'),
@@ -109,14 +109,22 @@ async function loadTree() {
     state.source = data.source;
   }
 
-  if (!state.initializedExpansion) {
-    for (const f of data.features) {
-      state.expandedFeatures.add(String(f.id));
-      for (const p of f.pbis) {
-        state.expandedPbis.add(String(p.id));
+  // Keep drill-in selection valid after deletes or filters
+  if (state.selectedFeatureId !== null) {
+    const feat = state.tree.features.find((f) => String(f.id) === String(state.selectedFeatureId));
+    if (!feat) {
+      state.selectedFeatureId = null;
+      state.selectedPbiId = null;
+      state.drillLevel = 0;
+    } else if (state.selectedPbiId !== null) {
+      const pbi = feat.pbis.find((p) => String(p.id) === String(state.selectedPbiId));
+      if (!pbi) {
+        state.selectedPbiId = null;
+        if (state.drillLevel > 1) state.drillLevel = 1;
       }
     }
-    state.initializedExpansion = true;
+  } else {
+    state.drillLevel = 0;
   }
 
   render();
@@ -138,17 +146,17 @@ function renderPriority(priority) {
   return `<span class="priority-dot priority-${esc(priority)}">${esc(label)}</span>`;
 }
 
-function renderWorkItemMeta(item) {
+function renderWorkItemMeta(item, { team = true, iteration = true, assignee = true } = {}) {
   const pills = [];
-  if (item.team) {
+  if (team && item.team) {
     pills.push(`<span class="meta-pill meta-pill-team" title="Team">${esc(item.team)}</span>`);
   }
-  if (item.iteration) {
+  if (iteration && item.iteration) {
     pills.push(
       `<span class="meta-pill meta-pill-iteration" title="Iteration / Sprint">${esc(item.iteration)}</span>`
     );
   }
-  if (item.assignee) {
+  if (assignee && item.assignee) {
     pills.push(`<span class="meta-pill" title="Assignee">${esc(item.assignee)}</span>`);
   }
   return pills.join('');
@@ -186,32 +194,187 @@ function renderStats() {
       state.filters.iteration
   );
   els.clearFiltersBtn.hidden = !hasFilters;
-
-  const allExpanded =
-    state.tree.features.length > 0 &&
-    state.tree.features.every((f) => state.expandedFeatures.has(String(f.id)));
-  els.expandCollapseBtn.textContent = allExpanded ? 'Collapse all' : 'Expand all';
-  els.expandCollapseBtn.hidden = state.view !== 'hierarchy';
 }
 
-function renderTaskRow(task, { standalone = false } = {}) {
-  const isDone = task.status === 'done';
+const ARROW_RIGHT_ICON =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
+const ARROW_LEFT_ICON =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+
+function ensureDrillShell() {
+  let track = els.hierarchyView.querySelector('.drill-track');
+  if (!track) {
+    els.hierarchyView.innerHTML = `
+      <div class="drill-viewport">
+        <div class="drill-track">
+          <section class="drill-panel" id="drill-panel-features" aria-label="Features"></section>
+          <section class="drill-panel" id="drill-panel-pbis" aria-label="PBIs"></section>
+          <section class="drill-panel" id="drill-panel-tasks" aria-label="Tasks"></section>
+        </div>
+      </div>
+    `;
+    track = els.hierarchyView.querySelector('.drill-track');
+  }
+  return {
+    track,
+    featuresPanel: document.getElementById('drill-panel-features'),
+    pbisPanel: document.getElementById('drill-panel-pbis'),
+    tasksPanel: document.getElementById('drill-panel-tasks'),
+  };
+}
+
+function isTileExpanded(kind, id) {
+  return (
+    state.expandedTile !== null &&
+    state.expandedTile.kind === kind &&
+    String(state.expandedTile.id) === String(id)
+  );
+}
+
+function getTileStage(kind, id) {
+  if (!isTileExpanded(kind, id)) return null;
+  return state.expandedTile.stage ?? 'summary';
+}
+
+const CHEVRON_DOWN_ICON =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+function sizeTextarea(ta, { minHeight = 52, maxHeight = Infinity } = {}) {
+  ta.style.height = 'auto';
+  const needed = Math.max(minHeight, ta.scrollHeight);
+  if (needed > maxHeight) {
+    ta.style.height = `${maxHeight}px`;
+    ta.style.overflowY = 'auto';
+  } else {
+    ta.style.height = `${needed}px`;
+    ta.style.overflowY = 'hidden';
+  }
+}
+
+function autoSizeTextareas(root = document) {
+  const maxDescHeight = Math.floor(window.innerHeight * 0.75);
+  for (const ta of root.querySelectorAll('[data-summary-textarea]')) {
+    sizeTextarea(ta, { minHeight: 52, maxHeight: Infinity });
+  }
+  for (const ta of root.querySelectorAll('.inline-editor-form textarea[name="description"]')) {
+    sizeTextarea(ta, { minHeight: 84, maxHeight: maxDescHeight });
+  }
+}
+
+function renderInlineEditor(kind, item, { isBoard = false } = {}) {
+  const stage = getTileStage(kind, item.id);
+  const currentDesc =
+    state.expandedTile?.descriptionDraft !== undefined
+      ? state.expandedTile.descriptionDraft
+      : item.description ?? '';
+
+  if (stage === 'summary') {
+    const isDirty = currentDesc !== (item.description ?? '');
+    const inner = `
+      <div class="tile-summary" data-inline-container>
+        <form class="tile-summary-body" data-summary-form data-kind="${esc(kind)}" data-id="${esc(item.id)}">
+          <textarea
+            class="tile-summary-textarea"
+            name="description"
+            data-summary-textarea
+            data-original-desc="${esc(item.description ?? '')}"
+            placeholder="Add a description..."
+            aria-label="Description"
+          >${esc(currentDesc)}</textarea>
+          <div class="tile-summary-actions" data-summary-actions${isDirty ? '' : ' hidden'}>
+            <span class="tile-summary-status dirty">Unsaved changes</span>
+            <button type="button" class="btn btn-secondary btn-xs" data-summary-revert>Revert</button>
+            <button type="submit" class="btn btn-primary btn-xs">Save</button>
+          </div>
+        </form>
+        <button type="button" class="tile-more-btn" data-inline-more data-kind="${esc(kind)}" data-id="${esc(item.id)}" aria-label="Show more details and fields">
+          <span>More</span>
+          ${CHEVRON_DOWN_ICON}
+        </button>
+      </div>
+    `;
+    return isBoard ? `<div class="board-card-detail" data-inline-container>${inner}</div>` : inner;
+  }
+
+  const wrapperClass = isBoard ? 'board-card-detail' : 'tile-detail';
+  const draftItem =
+    state.expandedTile?.descriptionDraft !== undefined
+      ? { ...item, description: state.expandedTile.descriptionDraft }
+      : item;
+  const fieldsHtml = buildFieldsHtml({
+    kind,
+    mode: 'edit',
+    item: draftItem,
+    prefix: 'inline',
+  });
   return `
-    <div class="task-row${standalone ? ' standalone' : ''}${isDone ? ' is-done' : ''}" data-task-id="${esc(task.id)}">
-      <button type="button" class="task-check${isDone ? ' checked' : ''}" data-toggle-task="${esc(task.id)}" data-current-status="${esc(task.status)}" aria-label="${isDone ? 'Mark task as to do' : 'Mark task as done'}">
-        ${isDone ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : ''}
-      </button>
-      <span class="key-badge key-task">${esc(task.key)}</span>
-      <div class="row-main" data-edit-kind="task" data-edit-id="${esc(task.id)}">
-        <span class="task-title">${esc(task.title)}</span>
-      </div>
-      <div class="row-meta">
-        ${renderWorkItemMeta(task)}
-        ${task.estimate_hours !== null && task.estimate_hours !== undefined ? `<span class="meta-pill">${task.estimate_hours}h</span>` : ''}
-        ${renderPriority(task.priority)}
-        ${renderStatusSelect('task', task.id, task.status)}
-      </div>
+    <div class="${wrapperClass}" data-inline-container>
+      <form class="inline-editor-form" data-inline-form data-kind="${esc(kind)}" data-id="${esc(item.id)}">
+        <div class="inline-error" data-inline-error role="alert" hidden></div>
+        <div class="inline-editor-grid">
+          ${fieldsHtml}
+        </div>
+        <div class="inline-footer">
+          <button type="button" class="btn btn-danger btn-xs" data-inline-delete data-kind="${esc(kind)}" data-id="${esc(item.id)}">Delete</button>
+          <div class="inline-footer-right">
+            <button type="button" class="btn btn-secondary btn-xs" data-inline-cancel>Cancel</button>
+            <button type="submit" class="btn btn-primary btn-xs">Save</button>
+          </div>
+        </div>
+      </form>
     </div>
+  `;
+}
+
+const DRAG_HANDLE_HTML = `<span class="drag-handle" title="Drag to reorder" aria-hidden="true">
+  <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">
+    <circle cx="3.5" cy="3" r="1.25"/><circle cx="8.5" cy="3" r="1.25"/>
+    <circle cx="3.5" cy="8" r="1.25"/><circle cx="8.5" cy="8" r="1.25"/>
+    <circle cx="3.5" cy="13" r="1.25"/><circle cx="8.5" cy="13" r="1.25"/>
+  </svg>
+</span>`;
+
+function firstSentence(text) {
+  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  const match = cleaned.match(/^.*?[.!?](?=\s|$)/);
+  return match ? match[0] : cleaned;
+}
+
+function renderTaskTile(task, { standalone = false } = {}) {
+  const isDone = task.status === 'done';
+  const expanded = isTileExpanded('task', task.id);
+  const scope = standalone ? 'standalone-tasks' : `tasks:${task.pbi_id}`;
+  const previewDesc = firstSentence(task.description);
+  return `
+    <article class="drill-tile${isDone ? ' is-done' : ''}${standalone ? ' standalone' : ''}${expanded ? ' expanded' : ''}" draggable="${!expanded}" data-drag-kind="task" data-drag-scope="${esc(scope)}" data-drag-id="${esc(task.id)}" data-task-id="${esc(task.id)}">
+      <div class="tile-header-row">
+        <div class="tile-body" data-edit-kind="task" data-edit-id="${esc(task.id)}" aria-expanded="${expanded}">
+          <div class="tile-top-row">
+            ${DRAG_HANDLE_HTML}
+            <button type="button" class="task-check${isDone ? ' checked' : ''}" data-toggle-task="${esc(task.id)}" data-current-status="${esc(task.status)}" aria-label="${isDone ? 'Mark task as to do' : 'Mark task as done'}">
+              ${isDone ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : ''}
+            </button>
+            <div class="tile-main">
+              <div class="tile-title-row">
+                <span class="key-badge key-task">${esc(task.key)}</span>
+                <span class="task-title">${esc(task.title)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="tile-meta-row">
+            <div class="row-meta">
+              ${renderWorkItemMeta(task, { team: false, iteration: false, assignee: true })}
+              ${task.estimate_hours !== null && task.estimate_hours !== undefined ? `<span class="meta-pill">${task.estimate_hours}h</span>` : ''}
+              ${renderStatusSelect('task', task.id, task.status)}
+            </div>
+          </div>
+          ${!expanded && previewDesc ? `<span class="tile-description">${esc(previewDesc)}</span>` : ''}
+        </div>
+      </div>
+      ${expanded ? renderInlineEditor('task', task) : ''}
+    </article>
   `;
 }
 
@@ -224,101 +387,78 @@ function renderHierarchy() {
       state.filters.iteration
   );
 
-  if (features.length === 0 && standaloneTasks.length === 0) {
-    els.hierarchyView.innerHTML = `
+  const { track, featuresPanel, pbisPanel, tasksPanel } = ensureDrillShell();
+
+  // Level 0: Features
+  const featuresHeader = `
+    <div class="drill-header">
+      <div class="drill-header-left">
+        <div class="drill-title-group">
+          <span class="drill-level-label">Level 1 of 3</span>
+          <h2 class="drill-heading">Features</h2>
+        </div>
+      </div>
+      <button type="button" class="btn btn-primary btn-xs" data-empty-add-feature>+ Feature</button>
+    </div>
+  `;
+
+  let featuresBody = '';
+  if (features.length === 0) {
+    featuresBody = `
       <div class="empty-state">
-        <h2>${hasFilters ? 'No matching items' : 'No features yet'}</h2>
+        <h2>${hasFilters ? 'No matching features' : 'No features yet'}</h2>
         <p>${hasFilters ? 'Try adjusting your search or filter criteria.' : 'Create your first Feature to start organizing PBIs and Tasks.'}</p>
         ${hasFilters ? '' : '<button type="button" class="btn btn-primary" data-empty-add-feature>+ Create Feature</button>'}
       </div>
     `;
-    return;
-  }
+  } else {
+    featuresBody = `<div class="tile-list">${features
+      .map((feature) => {
+        const pbiCount = feature.pbis.length;
+        const taskTotal = feature.metrics.taskCount;
+        const taskDone = feature.metrics.taskDoneCount;
+        const pct = taskTotal > 0 ? Math.round((taskDone / taskTotal) * 100) : 0;
+        const pbiLabel = `${pbiCount} ${pbiCount === 1 ? 'PBI' : 'PBIs'}`;
+        const expanded = isTileExpanded('feature', feature.id);
+        const previewDesc = firstSentence(feature.description);
 
-  const featureHtml = features
-    .map((feature) => {
-      const fId = String(feature.id);
-      const isExpanded = hasFilters || state.expandedFeatures.has(fId);
-      const taskTotal = feature.metrics.taskCount;
-      const taskDone = feature.metrics.taskDoneCount;
-      const pct = taskTotal > 0 ? Math.round((taskDone / taskTotal) * 100) : 0;
-
-      const pbisHtml = isExpanded
-        ? feature.pbis.length === 0
-          ? `<div class="empty-children">
-               <span>No PBIs under this feature yet.</span>
-               <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${esc(feature.id)}">+ Add PBI</button>
-             </div>`
-          : `<div class="pbi-list">
-              ${feature.pbis
-                .map((pbi) => {
-                  const pId = String(pbi.id);
-                  const pbiExpanded = hasFilters || state.expandedPbis.has(pId);
-                  const tasksHtml = pbiExpanded
-                    ? pbi.tasks.length === 0
-                      ? `<div class="empty-children task-empty">
-                           <span>No tasks under this PBI yet.</span>
-                           <button type="button" class="btn btn-ghost btn-xs" data-add-task="${esc(pbi.id)}">+ Add Task</button>
-                         </div>`
-                      : `<div class="task-list">${pbi.tasks.map((t) => renderTaskRow(t)).join('')}</div>`
-                    : '';
-
-                  return `
-                    <div class="pbi-group">
-                      <div class="pbi-row">
-                        <button type="button" class="chevron-btn${pbiExpanded ? ' rotated' : ''}" data-toggle-pbi="${esc(pbi.id)}" aria-label="Toggle PBI">
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-                        </button>
-                        <span class="key-badge key-pbi">${esc(pbi.key)}</span>
-                        <div class="row-main" data-edit-kind="pbi" data-edit-id="${esc(pbi.id)}">
-                          <span class="pbi-title">${esc(pbi.title)}</span>
-                          ${pbi.description ? `<span class="row-subtitle">${esc(pbi.description)}</span>` : ''}
-                        </div>
-                        <div class="row-meta">
-                          ${renderWorkItemMeta(pbi)}
-                          ${pbi.story_points !== null && pbi.story_points !== undefined ? `<span class="meta-pill">${pbi.story_points} pt</span>` : ''}
-                          <span class="progress-label">${pbi.metrics.taskDoneCount}/${pbi.metrics.taskCount} tasks</span>
-                          ${renderPriority(pbi.priority)}
-                          ${renderStatusSelect('pbi', pbi.id, pbi.status)}
-                          <button type="button" class="btn btn-ghost btn-xs" data-add-task="${esc(pbi.id)}">+ Task</button>
-                        </div>
-                      </div>
-                      ${tasksHtml}
+        return `
+          <article class="drill-tile${expanded ? ' expanded' : ''}" draggable="${!expanded}" data-drag-kind="feature" data-drag-scope="features" data-drag-id="${esc(feature.id)}">
+            <div class="tile-header-row">
+              <div class="tile-body" data-edit-kind="feature" data-edit-id="${esc(feature.id)}" aria-expanded="${expanded}">
+                <div class="tile-top-row">
+                  ${DRAG_HANDLE_HTML}
+                  <div class="tile-main">
+                    <div class="tile-title-row">
+                      <span class="key-badge key-feature">${esc(feature.key)}</span>
+                      <span class="feature-title">${esc(feature.title)}</span>
                     </div>
-                  `;
-                })
-                .join('')}
-            </div>`
-        : '';
-
-      return `
-        <article class="feature-card${isExpanded ? ' expanded' : ''}">
-          <div class="feature-row">
-            <button type="button" class="chevron-btn${isExpanded ? ' rotated' : ''}" data-toggle-feature="${esc(feature.id)}" aria-label="Toggle feature">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-            </button>
-            <span class="key-badge key-feature">${esc(feature.key)}</span>
-            <div class="row-main" data-edit-kind="feature" data-edit-id="${esc(feature.id)}">
-              <span class="feature-title">${esc(feature.title)}</span>
-              ${feature.description ? `<span class="row-subtitle">${esc(feature.description)}</span>` : ''}
-            </div>
-            <div class="row-meta">
-              ${renderWorkItemMeta(feature)}
-              ${feature.target_date ? `<span class="meta-pill">${esc(feature.target_date)}</span>` : ''}
-              <div class="progress-group" title="${pct}% of tasks completed">
-                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-                <span class="progress-label">${taskDone}/${taskTotal}</span>
+                  </div>
+                </div>
+                <div class="tile-meta-row">
+                  <div class="row-meta">
+                    ${renderWorkItemMeta(feature, { team: true, iteration: false, assignee: false })}
+                    ${feature.target_date ? `<span class="meta-pill">${esc(feature.target_date)}</span>` : ''}
+                    <div class="progress-group" title="${pct}% of tasks completed">
+                      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                      <span class="progress-label">${taskDone}/${taskTotal}</span>
+                    </div>
+                    ${renderStatusSelect('feature', feature.id, feature.status)}
+                  </div>
+                </div>
+                ${!expanded && previewDesc ? `<span class="tile-description">${esc(previewDesc)}</span>` : ''}
               </div>
-              ${renderPriority(feature.priority)}
-              ${renderStatusSelect('feature', feature.id, feature.status)}
-              <button type="button" class="btn btn-secondary btn-xs" data-add-pbi="${esc(feature.id)}">+ PBI</button>
+              <button type="button" class="tile-arrow-btn" data-drill-feature="${esc(feature.id)}" aria-label="View PBIs for ${esc(feature.title)}">
+                <span class="tile-arrow-count">${esc(pbiLabel)}</span>
+                ${ARROW_RIGHT_ICON}
+              </button>
             </div>
-          </div>
-          ${pbisHtml}
-        </article>
-      `;
-    })
-    .join('');
+            ${expanded ? renderInlineEditor('feature', feature) : ''}
+          </article>
+        `;
+      })
+      .join('')}</div>`;
+  }
 
   const standaloneHtml =
     standaloneTasks.length > 0
@@ -328,12 +468,180 @@ function renderHierarchy() {
             <h2 class="section-title">Standalone Tasks (${standaloneTasks.length})</h2>
             <button type="button" class="btn btn-ghost btn-xs" data-add-task="">+ Task</button>
           </div>
-          ${standaloneTasks.map((t) => renderTaskRow(t, { standalone: true })).join('')}
+          <div class="tile-list" style="padding:10px;">
+            ${standaloneTasks.map((t) => renderTaskTile(t, { standalone: true })).join('')}
+          </div>
         </section>
       `
       : '';
 
-  els.hierarchyView.innerHTML = `<div class="feature-list">${featureHtml}</div>${standaloneHtml}`;
+  featuresPanel.innerHTML = `${featuresHeader}${featuresBody}${standaloneHtml}`;
+
+  // Level 1: PBIs for selected Feature
+  const activeFeature =
+    state.selectedFeatureId !== null
+      ? features.find((f) => String(f.id) === String(state.selectedFeatureId)) ?? null
+      : null;
+
+  if (!activeFeature) {
+    pbisPanel.innerHTML = `
+      <div class="drill-header">
+        <div class="drill-header-left">
+          <div class="drill-title-group">
+            <span class="drill-level-label">Level 2 of 3</span>
+            <h2 class="drill-heading">PBIs</h2>
+          </div>
+        </div>
+      </div>
+      <div class="empty-state">
+        <h2>Select a Feature</h2>
+        <p>Choose a feature and click the arrow on its right side to view its PBIs.</p>
+      </div>
+    `;
+  } else {
+    const pbisBody =
+      activeFeature.pbis.length === 0
+        ? `
+          <div class="empty-state">
+            <h2>No PBIs yet</h2>
+            <p>Add a Product Backlog Item under ${esc(activeFeature.key)} — ${esc(activeFeature.title)}.</p>
+            <button type="button" class="btn btn-primary" data-add-pbi="${esc(activeFeature.id)}">+ Add PBI</button>
+          </div>
+        `
+        : `<div class="tile-list">${activeFeature.pbis
+            .map((pbi) => {
+              const taskCount = pbi.tasks.length;
+              const taskDone = pbi.metrics.taskDoneCount;
+              const pct = taskCount > 0 ? Math.round((taskDone / taskCount) * 100) : 0;
+              const taskLabel = `${taskCount} ${taskCount === 1 ? 'task' : 'tasks'}`;
+              const expanded = isTileExpanded('pbi', pbi.id);
+              const previewDesc = firstSentence(pbi.description);
+
+              return `
+                <article class="drill-tile${expanded ? ' expanded' : ''}" draggable="${!expanded}" data-drag-kind="pbi" data-drag-scope="pbi:${esc(activeFeature.id)}" data-drag-id="${esc(pbi.id)}">
+                  <div class="tile-header-row">
+                    <div class="tile-body" data-edit-kind="pbi" data-edit-id="${esc(pbi.id)}" aria-expanded="${expanded}">
+                      <div class="tile-top-row">
+                        ${DRAG_HANDLE_HTML}
+                        <div class="tile-main">
+                          <div class="tile-title-row">
+                            <span class="key-badge key-pbi">${esc(pbi.key)}</span>
+                            <span class="pbi-title">${esc(pbi.title)}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="tile-meta-row">
+                        <div class="row-meta">
+                          ${renderWorkItemMeta(pbi, { team: false, iteration: true, assignee: true })}
+                          ${pbi.story_points !== null && pbi.story_points !== undefined ? `<span class="meta-pill">${pbi.story_points} pt</span>` : ''}
+                          <div class="progress-group" title="${pct}% of tasks completed">
+                            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                            <span class="progress-label">${taskDone}/${taskCount}</span>
+                          </div>
+                          ${renderPriority(pbi.priority)}
+                          ${renderStatusSelect('pbi', pbi.id, pbi.status)}
+                        </div>
+                      </div>
+                      ${!expanded && previewDesc ? `<span class="tile-description">${esc(previewDesc)}</span>` : ''}
+                    </div>
+                    <button type="button" class="tile-arrow-btn" data-drill-pbi="${esc(pbi.id)}" aria-label="View tasks for ${esc(pbi.title)}">
+                      <span class="tile-arrow-count">${esc(taskLabel)}</span>
+                      ${ARROW_RIGHT_ICON}
+                    </button>
+                  </div>
+                  ${expanded ? renderInlineEditor('pbi', pbi) : ''}
+                </article>
+              `;
+            })
+            .join('')}</div>`;
+
+    pbisPanel.innerHTML = `
+      <div class="drill-header">
+        <div class="drill-header-left">
+          <div class="drill-title-group">
+            <div class="drill-breadcrumbs">
+              <button type="button" class="crumb-btn" data-drill-back="0">Features</button>
+              <span class="crumb-sep">/</span>
+              <span class="crumb-current">${esc(activeFeature.key)}</span>
+            </div>
+            <h2 class="drill-heading">${esc(activeFeature.title)}</h2>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs" data-add-pbi="${esc(activeFeature.id)}">+ PBI</button>
+      </div>
+      <div class="drill-split">
+        <button type="button" class="drill-side-back" data-drill-back="0" aria-label="Back to Features" title="Back to Features">
+          ${ARROW_LEFT_ICON}
+        </button>
+        <div class="drill-split-content">
+          ${pbisBody}
+        </div>
+      </div>
+    `;
+  }
+
+  // Level 2: Tasks for selected PBI
+  const activePbi =
+    activeFeature && state.selectedPbiId !== null
+      ? activeFeature.pbis.find((p) => String(p.id) === String(state.selectedPbiId)) ?? null
+      : null;
+
+  if (!activeFeature || !activePbi) {
+    tasksPanel.innerHTML = `
+      <div class="drill-header">
+        <div class="drill-header-left">
+          <div class="drill-title-group">
+            <span class="drill-level-label">Level 3 of 3</span>
+            <h2 class="drill-heading">Tasks</h2>
+          </div>
+        </div>
+      </div>
+      <div class="empty-state">
+        <h2>Select a PBI</h2>
+        <p>Choose a PBI and click the arrow on its right side to view its Tasks.</p>
+      </div>
+    `;
+  } else {
+    const tasksBody =
+      activePbi.tasks.length === 0
+        ? `
+          <div class="empty-state">
+            <h2>No tasks yet</h2>
+            <p>Add a task under ${esc(activePbi.key)} — ${esc(activePbi.title)}.</p>
+            <button type="button" class="btn btn-primary" data-add-task="${esc(activePbi.id)}">+ Add Task</button>
+          </div>
+        `
+        : `<div class="tile-list">${activePbi.tasks.map((t) => renderTaskTile(t)).join('')}</div>`;
+
+    tasksPanel.innerHTML = `
+      <div class="drill-header">
+        <div class="drill-header-left">
+          <div class="drill-title-group">
+            <div class="drill-breadcrumbs">
+              <button type="button" class="crumb-btn" data-drill-back="0">Features</button>
+              <span class="crumb-sep">/</span>
+              <button type="button" class="crumb-btn" data-drill-back="1">${esc(activeFeature.key)}</button>
+              <span class="crumb-sep">/</span>
+              <span class="crumb-current">${esc(activePbi.key)}</span>
+            </div>
+            <h2 class="drill-heading">${esc(activePbi.title)}</h2>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs" data-add-task="${esc(activePbi.id)}">+ Task</button>
+      </div>
+      <div class="drill-split">
+        <button type="button" class="drill-side-back" data-drill-back="1" aria-label="Back to PBIs" title="Back to PBIs">
+          ${ARROW_LEFT_ICON}
+        </button>
+        <div class="drill-split-content">
+          ${tasksBody}
+        </div>
+      </div>
+    `;
+  }
+
+  // Slide horizontally to active drill level
+  track.style.transform = `translateX(-${state.drillLevel * 100}%)`;
 }
 
 function collectAllTasksWithContext() {
@@ -359,25 +667,26 @@ function renderBoard() {
   const cols = TASK_STATUSES.map((statusMeta) => {
     const items = allTasks.filter((t) => t.status === statusMeta.value);
     const cards = items
-      .map(
-        (task) => `
-          <div class="board-card" data-edit-kind="task" data-edit-id="${esc(task.id)}">
+      .map((task) => {
+        const expanded = isTileExpanded('task', task.id);
+        return `
+          <div class="board-card${expanded ? ' expanded' : ''}" data-edit-kind="task" data-edit-id="${esc(task.id)}">
             <div class="board-card-top">
               <span class="key-badge key-task">${esc(task.key)}</span>
-              ${renderPriority(task.priority)}
             </div>
             <div class="board-card-title">${esc(task.title)}</div>
             <div class="board-card-parent">${esc(task.parentLabel)}</div>
             <div class="board-card-bottom">
               <div>
-                ${renderWorkItemMeta(task)}
+                ${renderWorkItemMeta(task, { team: false, iteration: false, assignee: true })}
                 ${task.estimate_hours !== null && task.estimate_hours !== undefined ? `<span class="meta-pill">${task.estimate_hours}h</span>` : ''}
               </div>
               ${renderStatusSelect('task', task.id, task.status)}
             </div>
+            ${expanded ? renderInlineEditor('task', task, { isBoard: true }) : ''}
           </div>
-        `
-      )
+        `;
+      })
       .join('');
 
     return `
@@ -405,6 +714,7 @@ function render() {
     els.boardView.hidden = false;
     renderBoard();
   }
+  autoSizeTextareas(document.getElementById('main-content'));
 }
 
 function findItem(kind, id) {
@@ -454,8 +764,8 @@ function showDrawerError(err) {
   els.drawerError.hidden = false;
 }
 
-async function loadFieldOptions(field, query = '') {
-  const listEl = document.getElementById(`opt-${field}`);
+async function loadFieldOptions(field, query = '', listId = `opt-${field}`) {
+  const listEl = document.getElementById(listId);
   if (!listEl) return;
   try {
     const params = new URLSearchParams({ field, q: query });
@@ -471,19 +781,13 @@ async function loadFieldOptions(field, query = '') {
   }
 }
 
-function openDrawer({ kind, mode, item = null, defaults = {} }) {
-  state.drawer = { kind, mode, item, defaults };
-  clearDrawerError();
-
-  const kindLabel = kind === 'pbi' ? 'PBI' : kind.charAt(0).toUpperCase() + kind.slice(1);
-  els.drawerKindBadge.textContent = mode === 'edit' && item?.key ? `${kindLabel} · ${item.key}` : kindLabel;
-  els.drawerKindBadge.className = `kind-pill ${kind}`;
-  els.drawerTitle.textContent = mode === 'edit' ? `Edit ${kindLabel}` : `New ${kindLabel}`;
-  els.drawerDeleteBtn.hidden = mode !== 'edit';
-
+function buildFieldsHtml({ kind, mode, item = null, defaults = {}, prefix = 'drawer' }) {
   const v = (key, fallback = '') => (mode === 'edit' ? item?.[key] ?? fallback : defaults[key] ?? fallback);
   const statusList = kind === 'task' ? TASK_STATUSES : FEATURE_STATUSES;
   const defaultStatus = kind === 'task' ? 'todo' : 'backlog';
+  const idFor = (name) => `${prefix}-${name}`;
+  const optPrefix = prefix === 'drawer' ? 'opt' : `${prefix}-opt`;
+  const isInline = prefix !== 'drawer';
 
   const statusOptions = statusList
     .map(
@@ -502,8 +806,8 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
   if (kind === 'feature') {
     extraFields = `
       <div class="field">
-        <label for="f-target-date">Target date</label>
-        <input id="f-target-date" name="target_date" type="date" value="${esc(v('target_date'))}" />
+        <label for="${idFor('target-date')}">Target date</label>
+        <input id="${idFor('target-date')}" name="target_date" type="date" value="${esc(v('target_date'))}" />
       </div>
     `;
   } else if (kind === 'pbi') {
@@ -515,18 +819,18 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
       .join('');
     extraFields = `
       <div class="field">
-        <label for="f-feature-id">Parent feature</label>
-        <select id="f-feature-id" name="feature_id" required>
+        <label for="${idFor('feature-id')}">Parent feature</label>
+        <select id="${idFor('feature-id')}" name="feature_id" required>
           ${featureOptions}
         </select>
       </div>
       <div class="field">
-        <label for="f-acceptance">Acceptance criteria</label>
-        <textarea id="f-acceptance" name="acceptance_criteria" placeholder="- Given ... when ... then ...">${esc(v('acceptance_criteria'))}</textarea>
+        <label for="${idFor('story-points')}">Story points</label>
+        <input id="${idFor('story-points')}" name="story_points" type="number" min="0" max="200" step="1" value="${esc(v('story_points'))}" placeholder="e.g. 3" />
       </div>
-      <div class="field">
-        <label for="f-story-points">Story points</label>
-        <input id="f-story-points" name="story_points" type="number" min="0" max="200" step="1" value="${esc(v('story_points'))}" placeholder="e.g. 3" />
+      <div class="field${isInline ? ' field-full' : ''}">
+        <label for="${idFor('acceptance')}">Acceptance criteria</label>
+        <textarea id="${idFor('acceptance')}" name="acceptance_criteria" placeholder="- Given ... when ... then ...">${esc(v('acceptance_criteria'))}</textarea>
       </div>
     `;
   } else if (kind === 'task') {
@@ -542,65 +846,115 @@ function openDrawer({ kind, mode, item = null, defaults = {} }) {
     }
     extraFields = `
       <div class="field">
-        <label for="f-pbi-id">Parent PBI</label>
-        <select id="f-pbi-id" name="pbi_id">
+        <label for="${idFor('pbi-id')}">Parent PBI</label>
+        <select id="${idFor('pbi-id')}" name="pbi_id">
           ${pbiOptions.join('')}
         </select>
       </div>
       <div class="field">
-        <label for="f-estimate">Estimate (hours)</label>
-        <input id="f-estimate" name="estimate_hours" type="number" min="0" max="1000" step="0.5" value="${esc(v('estimate_hours'))}" placeholder="e.g. 2.5" />
+        <label for="${idFor('estimate')}">Estimate (hours)</label>
+        <input id="${idFor('estimate')}" name="estimate_hours" type="number" min="0" max="1000" step="0.5" value="${esc(v('estimate_hours'))}" placeholder="e.g. 2.5" />
       </div>
     `;
   }
 
-  els.editorFields.innerHTML = `
+  if (isInline) {
+    return `
+      <div class="field field-full">
+        <label for="${idFor('title')}">Title</label>
+        <input id="${idFor('title')}" name="title" type="text" required maxlength="180" value="${esc(v('title'))}" placeholder="Short, clear summary" />
+      </div>
+      <div class="field field-full">
+        <label for="${idFor('description')}">Description</label>
+        <textarea id="${idFor('description')}" name="description" placeholder="Optional context or notes">${esc(v('description'))}</textarea>
+      </div>
+      <div class="field">
+        <label for="${idFor('status')}">Status</label>
+        <select id="${idFor('status')}" name="status">${statusOptions}</select>
+      </div>
+      <div class="field">
+        <label for="${idFor('priority')}">Urgency</label>
+        <select id="${idFor('priority')}" name="priority">${priorityOptions}</select>
+      </div>
+      <div class="field">
+        <label for="${idFor('assignee')}">Assignee</label>
+        <input id="${idFor('assignee')}" name="assignee" type="text" list="${optPrefix}-assignee" data-option-field="assignee" data-option-list="${optPrefix}-assignee" autocomplete="off" maxlength="120" value="${esc(v('assignee'))}" placeholder="Search or enter..." />
+        <datalist id="${optPrefix}-assignee"></datalist>
+      </div>
+      <div class="field">
+        <label for="${idFor('team')}">Team</label>
+        <input id="${idFor('team')}" name="team" type="text" list="${optPrefix}-team" data-option-field="team" data-option-list="${optPrefix}-team" autocomplete="off" maxlength="120" value="${esc(v('team'))}" placeholder="Search or enter..." />
+        <datalist id="${optPrefix}-team"></datalist>
+      </div>
+      <div class="field">
+        <label for="${idFor('iteration')}">Iteration / Sprint</label>
+        <input id="${idFor('iteration')}" name="iteration" type="text" list="${optPrefix}-iteration" data-option-field="iteration" data-option-list="${optPrefix}-iteration" autocomplete="off" maxlength="120" value="${esc(v('iteration'))}" placeholder="Search or enter..." />
+        <datalist id="${optPrefix}-iteration"></datalist>
+      </div>
+      ${extraFields}
+    `;
+  }
+
+  return `
     <div class="field">
-      <label for="f-title">Title</label>
-      <input id="f-title" name="title" type="text" required maxlength="180" value="${esc(v('title'))}" placeholder="Short, clear summary" />
+      <label for="${idFor('title')}">Title</label>
+      <input id="${idFor('title')}" name="title" type="text" required maxlength="180" value="${esc(v('title'))}" placeholder="Short, clear summary" />
     </div>
     <div class="field">
-      <label for="f-description">Description</label>
-      <textarea id="f-description" name="description" placeholder="Optional context or notes">${esc(v('description'))}</textarea>
+      <label for="${idFor('description')}">Description</label>
+      <textarea id="${idFor('description')}" name="description" placeholder="Optional context or notes">${esc(v('description'))}</textarea>
     </div>
     <div class="field-row">
       <div class="field">
-        <label for="f-status">Status</label>
-        <select id="f-status" name="status">${statusOptions}</select>
+        <label for="${idFor('status')}">Status</label>
+        <select id="${idFor('status')}" name="status">${statusOptions}</select>
       </div>
       <div class="field">
-        <label for="f-priority">Priority</label>
-        <select id="f-priority" name="priority">${priorityOptions}</select>
+        <label for="${idFor('priority')}">Urgency</label>
+        <select id="${idFor('priority')}" name="priority">${priorityOptions}</select>
       </div>
     </div>
     <div class="field-row">
       <div class="field">
-        <label for="f-assignee">Assignee</label>
-        <input id="f-assignee" name="assignee" type="text" list="opt-assignee" data-option-field="assignee" autocomplete="off" maxlength="120" value="${esc(v('assignee'))}" placeholder="Search or enter..." />
-        <datalist id="opt-assignee"></datalist>
+        <label for="${idFor('assignee')}">Assignee</label>
+        <input id="${idFor('assignee')}" name="assignee" type="text" list="${optPrefix}-assignee" data-option-field="assignee" data-option-list="${optPrefix}-assignee" autocomplete="off" maxlength="120" value="${esc(v('assignee'))}" placeholder="Search or enter..." />
+        <datalist id="${optPrefix}-assignee"></datalist>
       </div>
       <div class="field">
-        <label for="f-team">Team</label>
-        <input id="f-team" name="team" type="text" list="opt-team" data-option-field="team" autocomplete="off" maxlength="120" value="${esc(v('team'))}" placeholder="Search or enter..." />
-        <datalist id="opt-team"></datalist>
+        <label for="${idFor('team')}">Team</label>
+        <input id="${idFor('team')}" name="team" type="text" list="${optPrefix}-team" data-option-field="team" data-option-list="${optPrefix}-team" autocomplete="off" maxlength="120" value="${esc(v('team'))}" placeholder="Search or enter..." />
+        <datalist id="${optPrefix}-team"></datalist>
       </div>
     </div>
     <div class="field">
-      <label for="f-iteration">Iteration / Sprint</label>
-      <input id="f-iteration" name="iteration" type="text" list="opt-iteration" data-option-field="iteration" autocomplete="off" maxlength="120" value="${esc(v('iteration'))}" placeholder="Search or enter..." />
-      <datalist id="opt-iteration"></datalist>
+      <label for="${idFor('iteration')}">Iteration / Sprint</label>
+      <input id="${idFor('iteration')}" name="iteration" type="text" list="${optPrefix}-iteration" data-option-field="iteration" data-option-list="${optPrefix}-iteration" autocomplete="off" maxlength="120" value="${esc(v('iteration'))}" placeholder="Search or enter..." />
+      <datalist id="${optPrefix}-iteration"></datalist>
     </div>
     ${extraFields}
   `;
+}
+
+function openDrawer({ kind, mode, item = null, defaults = {} }) {
+  state.drawer = { kind, mode, item, defaults };
+  clearDrawerError();
+
+  const kindLabel = kind === 'pbi' ? 'PBI' : kind.charAt(0).toUpperCase() + kind.slice(1);
+  els.drawerKindBadge.textContent = mode === 'edit' && item?.key ? `${kindLabel} · ${item.key}` : kindLabel;
+  els.drawerKindBadge.className = `kind-pill ${kind}`;
+  els.drawerTitle.textContent = mode === 'edit' ? `Edit ${kindLabel}` : `New ${kindLabel}`;
+  els.drawerDeleteBtn.hidden = mode !== 'edit';
+
+  els.editorFields.innerHTML = buildFieldsHtml({ kind, mode, item, defaults, prefix: 'drawer' });
 
   els.drawerBackdrop.hidden = false;
   els.drawer.classList.add('open');
   els.drawer.setAttribute('aria-hidden', 'false');
-  document.getElementById('f-title')?.focus();
+  document.getElementById('drawer-title')?.focus();
 
-  void loadFieldOptions('assignee', '');
-  void loadFieldOptions('team', '');
-  void loadFieldOptions('iteration', '');
+  void loadFieldOptions('assignee', '', 'opt-assignee');
+  void loadFieldOptions('team', '', 'opt-team');
+  void loadFieldOptions('iteration', '', 'opt-iteration');
 }
 
 function closeDrawer() {
@@ -642,14 +996,6 @@ async function handleFormSubmit(event) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      if (kind === 'feature' && res.feature?.id !== undefined) {
-        state.expandedFeatures.add(String(res.feature.id));
-      } else if (kind === 'pbi' && res.pbi?.id !== undefined) {
-        state.expandedFeatures.add(String(res.pbi.feature_id));
-        state.expandedPbis.add(String(res.pbi.id));
-      } else if (kind === 'task' && res.task?.pbi_id) {
-        state.expandedPbis.add(String(res.task.pbi_id));
-      }
       showToast(`Created ${kind === 'pbi' ? 'PBI' : kind}.`);
     } else {
       await api(endpointFor(kind, item.id), {
@@ -765,24 +1111,6 @@ els.clearFiltersBtn.addEventListener('click', () => {
   loadTree().catch((err) => showToast(err.message, true));
 });
 
-els.expandCollapseBtn.addEventListener('click', () => {
-  const allExpanded =
-    state.tree.features.length > 0 &&
-    state.tree.features.every((f) => state.expandedFeatures.has(String(f.id)));
-  if (allExpanded) {
-    state.expandedFeatures.clear();
-    state.expandedPbis.clear();
-  } else {
-    for (const f of state.tree.features) {
-      state.expandedFeatures.add(String(f.id));
-      for (const p of f.pbis) {
-        state.expandedPbis.add(String(p.id));
-      }
-    }
-  }
-  render();
-});
-
 els.drawerCloseBtn.addEventListener('click', closeDrawer);
 els.drawerCancelBtn.addEventListener('click', closeDrawer);
 els.drawerBackdrop.addEventListener('click', closeDrawer);
@@ -820,20 +1148,35 @@ document.getElementById('main-content').addEventListener('click', async (event) 
     return;
   }
 
-  const toggleFeature = event.target.closest('[data-toggle-feature]');
-  if (toggleFeature) {
-    const id = String(toggleFeature.dataset.toggleFeature);
-    if (state.expandedFeatures.has(id)) state.expandedFeatures.delete(id);
-    else state.expandedFeatures.add(id);
+  const drillFeature = event.target.closest('[data-drill-feature]');
+  if (drillFeature) {
+    state.selectedFeatureId = String(drillFeature.dataset.drillFeature);
+    state.selectedPbiId = null;
+    state.expandedTile = null;
+    state.drillLevel = 1;
     render();
     return;
   }
 
-  const togglePbi = event.target.closest('[data-toggle-pbi]');
-  if (togglePbi) {
-    const id = String(togglePbi.dataset.togglePbi);
-    if (state.expandedPbis.has(id)) state.expandedPbis.delete(id);
-    else state.expandedPbis.add(id);
+  const drillPbi = event.target.closest('[data-drill-pbi]');
+  if (drillPbi) {
+    state.selectedPbiId = String(drillPbi.dataset.drillPbi);
+    state.expandedTile = null;
+    state.drillLevel = 2;
+    render();
+    return;
+  }
+
+  const drillBack = event.target.closest('[data-drill-back]');
+  if (drillBack) {
+    const targetLevel = Number(drillBack.dataset.drillBack);
+    state.expandedTile = null;
+    if (targetLevel <= 0) {
+      state.drillLevel = 0;
+      state.selectedPbiId = null;
+    } else if (targetLevel === 1) {
+      state.drillLevel = 1;
+    }
     render();
     return;
   }
@@ -874,18 +1217,206 @@ document.getElementById('main-content').addEventListener('click', async (event) 
     return;
   }
 
-  if (event.target.closest('[data-inline-status]')) {
+  const inlineMore = event.target.closest('[data-inline-more]');
+  if (inlineMore) {
+    const kind = inlineMore.dataset.kind;
+    const id = String(inlineMore.dataset.id);
+    const summaryTa = inlineMore.closest('[data-inline-container]')?.querySelector('[data-summary-textarea]');
+    const draft = summaryTa ? summaryTa.value : undefined;
+    state.expandedTile = { kind, id, stage: 'full', descriptionDraft: draft };
+    render();
+    void loadFieldOptions('assignee', '', 'inline-opt-assignee');
+    void loadFieldOptions('team', '', 'inline-opt-team');
+    void loadFieldOptions('iteration', '', 'inline-opt-iteration');
+    return;
+  }
+
+  const summaryRevert = event.target.closest('[data-summary-revert]');
+  if (summaryRevert) {
+    const form = summaryRevert.closest('[data-summary-form]');
+    const ta = form?.querySelector('[data-summary-textarea]');
+    if (ta) {
+      ta.value = ta.dataset.originalDesc ?? '';
+      if (state.expandedTile) delete state.expandedTile.descriptionDraft;
+      autoSizeTextareas(form);
+    }
+    const actions = form?.querySelector('[data-summary-actions]');
+    if (actions) actions.hidden = true;
+    return;
+  }
+
+  const inlineCancel = event.target.closest('[data-inline-cancel]');
+  if (inlineCancel) {
+    state.expandedTile = null;
+    render();
+    return;
+  }
+
+  const inlineChip = event.target.closest('[data-apply-option-field]');
+  if (inlineChip) {
+    const form = inlineChip.closest('[data-inline-form]');
+    if (form) {
+      const field = inlineChip.dataset.applyOptionField;
+      const value = inlineChip.dataset.applyOptionValue;
+      const target = form.elements[field];
+      if (target) {
+        target.value = value;
+        target.focus();
+      }
+      const errEl = form.querySelector('[data-inline-error]');
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.innerHTML = '';
+      }
+    }
+    return;
+  }
+
+  const inlineDelete = event.target.closest('[data-inline-delete]');
+  if (inlineDelete) {
+    const kind = inlineDelete.dataset.kind;
+    const item = findItem(kind, inlineDelete.dataset.id);
+    if (!item) return;
+    const warning =
+      kind === 'feature'
+        ? `Delete ${item.key} ("${item.title}") and all of its PBIs and Tasks?`
+        : kind === 'pbi'
+          ? `Delete ${item.key} ("${item.title}") and all of its Tasks?`
+          : `Delete ${item.key} ("${item.title}")?`;
+    if (!window.confirm(warning)) return;
+    try {
+      await api(endpointFor(kind, item.id), { method: 'DELETE' });
+      showToast(`Deleted ${item.key}.`);
+      state.expandedTile = null;
+      await loadTree();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    return;
+  }
+
+  if (event.target.closest('[data-inline-status]') || event.target.closest('[data-inline-container]')) {
     return;
   }
 
   const editTarget = event.target.closest('[data-edit-kind]');
   if (editTarget) {
     const kind = editTarget.dataset.editKind;
-    const item = findItem(kind, editTarget.dataset.editId);
-    if (item) {
-      openDrawer({ kind, mode: 'edit', item });
-    }
+    const id = String(editTarget.dataset.editId);
+    const alreadyExpanded = isTileExpanded(kind, id);
+    state.expandedTile = alreadyExpanded ? null : { kind, id, stage: 'summary' };
+    render();
   }
+});
+
+document.getElementById('main-content').addEventListener('submit', async (event) => {
+  const summaryForm = event.target.closest('[data-summary-form]');
+  if (summaryForm) {
+    event.preventDefault();
+    const kind = summaryForm.dataset.kind;
+    const id = summaryForm.dataset.id;
+    const item = findItem(kind, id);
+    const ta = summaryForm.querySelector('[data-summary-textarea]');
+    const description = ta ? ta.value : '';
+    try {
+      await api(endpointFor(kind, id), {
+        method: 'PATCH',
+        body: JSON.stringify({ description }),
+      });
+      if (state.expandedTile) delete state.expandedTile.descriptionDraft;
+      showToast(`Saved description for ${item?.key ?? kind}.`);
+      await loadTree();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    return;
+  }
+
+  const form = event.target.closest('[data-inline-form]');
+  if (!form) return;
+  event.preventDefault();
+
+  const kind = form.dataset.kind;
+  const id = form.dataset.id;
+  const item = findItem(kind, id);
+  const errEl = form.querySelector('[data-inline-error]');
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.innerHTML = '';
+  }
+
+  const fd = new FormData(form);
+  const payload = Object.fromEntries(fd.entries());
+  if (kind === 'pbi') {
+    payload.story_points = payload.story_points === '' ? null : Number(payload.story_points);
+  }
+  if (kind === 'task') {
+    payload.pbi_id = payload.pbi_id === '' ? null : payload.pbi_id;
+    payload.estimate_hours = payload.estimate_hours === '' ? null : Number(payload.estimate_hours);
+  }
+  if (kind === 'feature') {
+    payload.target_date = payload.target_date === '' ? null : payload.target_date;
+  }
+
+  try {
+    await api(endpointFor(kind, id), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    showToast(`Updated ${item?.key ?? kind}.`);
+    state.expandedTile = null;
+    await loadTree();
+  } catch (err) {
+    if (errEl) {
+      const validOptions = Array.isArray(err?.details?.validOptions) ? err.details.validOptions : [];
+      const field = err?.details?.field ?? '';
+      const chipsHtml =
+        validOptions.length > 0 && field
+          ? `<div class="option-chips">
+               ${validOptions
+                 .map(
+                   (opt) =>
+                     `<button type="button" class="option-chip" data-apply-option-field="${esc(field)}" data-apply-option-value="${esc(opt)}">${esc(opt)}</button>`
+                 )
+                 .join('')}
+             </div>`
+          : '';
+      errEl.innerHTML = `<div>${esc(err?.message ?? 'Save failed.')}</div>${chipsHtml}`;
+      errEl.hidden = false;
+    }
+    showToast(err.message, true);
+  }
+});
+
+const inlineOptionTimers = {};
+document.getElementById('main-content').addEventListener('input', (event) => {
+  const summaryTa = event.target.closest('[data-summary-textarea]');
+  if (summaryTa) {
+    sizeTextarea(summaryTa, { minHeight: 52, maxHeight: Infinity });
+    if (state.expandedTile) {
+      state.expandedTile.descriptionDraft = summaryTa.value;
+    }
+    const actions = summaryTa.closest('[data-summary-form]')?.querySelector('[data-summary-actions]');
+    if (actions) {
+      actions.hidden = summaryTa.value === (summaryTa.dataset.originalDesc ?? '');
+    }
+    return;
+  }
+
+  const inlineDescTa = event.target.closest('.inline-editor-form textarea[name="description"]');
+  if (inlineDescTa) {
+    sizeTextarea(inlineDescTa, { minHeight: 84, maxHeight: Math.floor(window.innerHeight * 0.75) });
+    return;
+  }
+
+  const input = event.target.closest('[data-option-field]');
+  if (!input) return;
+  const field = input.dataset.optionField;
+  const listId = input.dataset.optionList || `inline-opt-${field}`;
+  clearTimeout(inlineOptionTimers[field]);
+  inlineOptionTimers[field] = setTimeout(() => {
+    void loadFieldOptions(field, input.value.trim(), listId);
+  }, 180);
 });
 
 document.getElementById('main-content').addEventListener('change', async (event) => {
@@ -907,8 +1438,24 @@ document.getElementById('main-content').addEventListener('change', async (event)
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && state.drawer) {
-    closeDrawer();
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    const summaryTa = event.target.closest?.('[data-summary-textarea]');
+    if (summaryTa) {
+      event.preventDefault();
+      summaryTa.closest('[data-summary-form]')?.requestSubmit();
+      return;
+    }
+  }
+  if (event.key === 'Escape') {
+    if (state.drawer) {
+      closeDrawer();
+    } else if (state.expandedTile) {
+      state.expandedTile = null;
+      render();
+    } else if (state.view === 'hierarchy' && state.drillLevel > 0) {
+      state.drillLevel -= 1;
+      render();
+    }
   } else if (
     event.key === '/' &&
     document.activeElement?.tagName !== 'INPUT' &&
@@ -918,6 +1465,137 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     els.searchInput.focus();
   }
+});
+
+// Drag-and-drop reordering for Features, PBIs, Tasks, and Standalone Tasks
+let dragState = null; // { kind, scope, id }
+
+function getListForScope(scope) {
+  if (scope === 'features') return state.tree.features;
+  if (scope === 'standalone-tasks') return state.tree.standaloneTasks;
+  if (scope.startsWith('pbi:')) {
+    const featureId = scope.slice(4);
+    const feat = state.tree.features.find((f) => String(f.id) === featureId);
+    return feat ? feat.pbis : null;
+  }
+  if (scope.startsWith('tasks:')) {
+    const pbiId = scope.slice(6);
+    for (const feat of state.tree.features) {
+      const pbi = feat.pbis.find((p) => String(p.id) === pbiId);
+      if (pbi) return pbi.tasks;
+    }
+  }
+  return null;
+}
+
+function clearDragIndicators() {
+  for (const el of document.querySelectorAll('.drill-tile.is-dragging, .drill-tile.drop-before, .drill-tile.drop-after')) {
+    el.classList.remove('is-dragging', 'drop-before', 'drop-after');
+  }
+}
+
+const mainContentEl = document.getElementById('main-content');
+
+mainContentEl.addEventListener('dragstart', (event) => {
+  const tile = event.target.closest('.drill-tile[draggable="true"]');
+  if (!tile) return;
+  dragState = {
+    kind: tile.dataset.dragKind,
+    scope: tile.dataset.dragScope,
+    id: tile.dataset.dragId,
+  };
+  tile.classList.add('is-dragging');
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', `${dragState.kind}:${dragState.id}`);
+  }
+});
+
+mainContentEl.addEventListener('dragover', (event) => {
+  if (!dragState) return;
+  const tile = event.target.closest('.drill-tile[data-drag-scope]');
+  if (!tile || tile.dataset.dragScope !== dragState.scope || tile.dataset.dragId === dragState.id) {
+    return;
+  }
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  for (const el of document.querySelectorAll('.drill-tile.drop-before, .drill-tile.drop-after')) {
+    if (el !== tile) el.classList.remove('drop-before', 'drop-after');
+  }
+  const rect = tile.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  tile.classList.toggle('drop-before', !after);
+  tile.classList.toggle('drop-after', after);
+});
+
+mainContentEl.addEventListener('dragleave', (event) => {
+  const tile = event.target.closest('.drill-tile');
+  if (!tile) return;
+  if (!tile.contains(event.relatedTarget)) {
+    tile.classList.remove('drop-before', 'drop-after');
+  }
+});
+
+mainContentEl.addEventListener('dragend', () => {
+  dragState = null;
+  clearDragIndicators();
+});
+
+mainContentEl.addEventListener('drop', async (event) => {
+  if (!dragState) return;
+  const targetTile = event.target.closest('.drill-tile[data-drag-scope]');
+  const current = dragState;
+  dragState = null;
+  clearDragIndicators();
+
+  if (!targetTile || targetTile.dataset.dragScope !== current.scope || targetTile.dataset.dragId === current.id) {
+    return;
+  }
+  event.preventDefault();
+
+  const list = getListForScope(current.scope);
+  if (!list) return;
+
+  const fromIdx = list.findIndex((item) => String(item.id) === String(current.id));
+  const targetIdx = list.findIndex((item) => String(item.id) === String(targetTile.dataset.dragId));
+  if (fromIdx === -1 || targetIdx === -1) return;
+
+  const rect = targetTile.getBoundingClientRect();
+  const dropAfter = event.clientY > rect.top + rect.height / 2;
+
+  const [moved] = list.splice(fromIdx, 1);
+  let insertIdx = list.findIndex((item) => String(item.id) === String(targetTile.dataset.dragId));
+  if (dropAfter) insertIdx += 1;
+  list.splice(insertIdx, 0, moved);
+
+  const updates = [];
+  list.forEach((item, index) => {
+    if (item.sort_order !== index) {
+      item.sort_order = index;
+      updates.push(
+        api(endpointFor(current.kind, item.id), {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: index }),
+        })
+      );
+    }
+  });
+
+  render();
+
+  if (updates.length > 0) {
+    try {
+      await Promise.all(updates);
+      showToast('Reordered items.');
+    } catch (err) {
+      showToast(err.message, true);
+      await loadTree();
+    }
+  }
+});
+
+window.addEventListener('resize', () => {
+  autoSizeTextareas(document.getElementById('main-content'));
 });
 
 // Boot

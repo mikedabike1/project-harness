@@ -2,6 +2,12 @@ import { GITLAB_CONFIG } from '../config.js';
 import { buildTreeFromCollections } from '../db.js';
 import { ValidationError } from '../validation.js';
 import { SourceOfTruthAdapter } from './base.js';
+import {
+  filterOptionsByQuery,
+  getPriorityOptions,
+  getStaticStatusOptions,
+  unsupportedOptionsFieldError,
+} from './options.js';
 
 function getScopedLabel(labels, prefix) {
   const found = (labels ?? []).find((l) => l.startsWith(prefix));
@@ -189,74 +195,53 @@ export class GitLabAdapter extends SourceOfTruthAdapter {
     );
   }
 
-  async searchOptions({ field, query = '', kind = '' } = {}) {
-    const q = String(query ?? '').trim().toLowerCase();
-    const filterByQuery = (items) =>
-      q
-        ? items.filter(
-            (opt) =>
-              opt.value.toLowerCase().includes(q) ||
-              opt.label.toLowerCase().includes(q)
-          )
-        : items;
-
-    if (field === 'assignee') {
-      const users = await this.request(
-        `/api/v4/users?search=${encodeURIComponent(query)}&per_page=20`
-      );
-      return (Array.isArray(users) ? users : []).map((u) => ({
-        value: u.username || u.name,
-        label: u.name ? `${u.name} (@${u.username})` : u.username,
-        id: u.id,
-      }));
-    }
-
-    if (field === 'iteration') {
-      const milestones = await this.fetchProjectMilestones(query);
-      return filterByQuery(
-        milestones.map((m) => ({
-          value: m.title,
-          label: m.title,
-          id: m.id,
-          meta: m.state ?? undefined,
-        }))
-      );
-    }
-
-    if (field === 'team') {
-      const labels = (await this.request(
-        `${this.projectPath()}/labels?search=${encodeURIComponent(this.config.teamPrefix)}&per_page=100`
-      )) ?? [];
-      const teams = (Array.isArray(labels) ? labels : [])
-        .map((l) => l.name ?? '')
-        .filter((name) => name.startsWith(this.config.teamPrefix))
-        .map((name) => name.slice(this.config.teamPrefix.length))
-        .filter(Boolean);
-      return filterByQuery(teams.map((t) => ({ value: t, label: t })));
-    }
-
-    if (field === 'status') {
-      const list =
-        kind === 'task'
-          ? ['todo', 'in_progress', 'blocked', 'done']
-          : ['backlog', 'planned', 'in_progress', 'review', 'done'];
-      return filterByQuery(list.map((value) => ({ value, label: value.replace('_', ' ') })));
-    }
-
-    if (field === 'priority') {
-      return filterByQuery(
-        ['low', 'medium', 'high', 'critical'].map((value) => ({
-          value,
-          label: value.charAt(0).toUpperCase() + value.slice(1),
-        }))
-      );
-    }
-
-    throw new ValidationError(
-      `Unsupported options field "${field}". Allowed: assignee, team, iteration, status, priority.`,
-      400,
-      { field, validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+  async searchAssigneeOptions(query) {
+    const users = await this.request(
+      `/api/v4/users?search=${encodeURIComponent(query)}&per_page=20`
     );
+    return (Array.isArray(users) ? users : []).map((u) => ({
+      value: u.username || u.name,
+      label: u.name ? `${u.name} (@${u.username})` : u.username,
+      id: u.id,
+    }));
+  }
+
+  async searchIterationOptions(query) {
+    const milestones = await this.fetchProjectMilestones(query);
+    return filterOptionsByQuery(
+      milestones.map((m) => ({
+        value: m.title,
+        label: m.title,
+        id: m.id,
+        meta: m.state ?? undefined,
+      })),
+      query
+    );
+  }
+
+  async searchTeamOptions(query) {
+    const labels = (await this.request(
+      `${this.projectPath()}/labels?search=${encodeURIComponent(this.config.teamPrefix)}&per_page=100`
+    )) ?? [];
+    const teams = (Array.isArray(labels) ? labels : [])
+      .map((l) => l.name ?? '')
+      .filter((name) => name.startsWith(this.config.teamPrefix))
+      .map((name) => name.slice(this.config.teamPrefix.length))
+      .filter(Boolean);
+    return filterOptionsByQuery(teams.map((t) => ({ value: t, label: t })), query);
+  }
+
+  async searchOptions({ field, query = '', kind = '' } = {}) {
+    const handlers = {
+      assignee: () => this.searchAssigneeOptions(query),
+      iteration: () => this.searchIterationOptions(query),
+      team: () => this.searchTeamOptions(query),
+      status: () => getStaticStatusOptions(kind, query),
+      priority: () => getPriorityOptions(query),
+    };
+    const handler = handlers[field];
+    if (!handler) throw unsupportedOptionsFieldError(field);
+    return handler();
   }
 
   async buildIssuePayload(data, kind, existingLabels = []) {

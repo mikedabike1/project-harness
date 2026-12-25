@@ -10,8 +10,12 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
-    "seed": "node --disable-warning=ExperimentalWarning src/seed.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "seed": "node --disable-warning=ExperimentalWarning src/utilities/seed.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "crap": "node --disable-warning=ExperimentalWarning scripts/crap-analysis.js",
+    "build:web": "vite build",
+    "dev:web": "vite",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "project-tracking",
@@ -21,5 +25,16 @@
     "pbi",
     "tasks"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
 }

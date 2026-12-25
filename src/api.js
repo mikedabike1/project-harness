@@ -52,12 +52,125 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
+const RESOURCE_CONFIGS = [
+  {
+    basePath: '/api/features',
+    pattern: /^\/api\/features\/([^/]+)$/,
+    listKey: 'features',
+    itemKey: 'feature',
+    validate: validateFeatureInput,
+    list: (adapter) => adapter.listFeatures(),
+    get: (adapter, id) => adapter.getFeature(id),
+    create: (adapter, data) => adapter.createFeature(data),
+    update: (adapter, id, data) => adapter.updateFeature(id, data),
+    remove: (adapter, id) => adapter.deleteFeature(id),
+  },
+  {
+    basePath: '/api/pbis',
+    pattern: /^\/api\/pbis\/([^/]+)$/,
+    listKey: 'pbis',
+    itemKey: 'pbi',
+    validate: validatePbiInput,
+    list: (adapter, url) => adapter.listPbis({ featureId: url.searchParams.get('feature_id') }),
+    get: (adapter, id) => adapter.getPbi(id),
+    create: (adapter, data) => adapter.createPbi(data),
+    update: (adapter, id, data) => adapter.updatePbi(id, data),
+    remove: (adapter, id) => adapter.deletePbi(id),
+  },
+  {
+    basePath: '/api/tasks',
+    pattern: /^\/api\/tasks\/([^/]+)$/,
+    listKey: 'tasks',
+    itemKey: 'task',
+    validate: validateTaskInput,
+    list: (adapter, url) => {
+      const pbiIdParam = url.searchParams.get('pbi_id');
+      return adapter.listTasks({ pbiId: pbiIdParam === null ? undefined : pbiIdParam });
+    },
+    get: (adapter, id) => adapter.getTask(id),
+    create: (adapter, data) => adapter.createTask(data),
+    update: (adapter, id, data) => adapter.updateTask(id, data),
+    remove: (adapter, id) => adapter.deleteTask(id),
+  },
+];
+
+async function handleGetOptions(res, url, adapter) {
+  const field = (url.searchParams.get('field') ?? '').trim().toLowerCase();
+  if (!field) {
+    throw new ValidationError(
+      'Query parameter "field" is required. Allowed: assignee, team, iteration, status, priority.',
+      400,
+      { validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+    );
+  }
+  const query = url.searchParams.get('q') ?? '';
+  const kind = url.searchParams.get('kind') ?? '';
+  const id = url.searchParams.get('id') ?? '';
+  const options = await adapter.searchOptions({ field, query, kind, id });
+  return sendJson(res, 200, { source: adapter.type, field, query, options });
+}
+
+async function handleGetTree(res, url, adapter) {
+  const tree = await adapter.getTree({
+    search: url.searchParams.get('search') ?? '',
+    status: url.searchParams.get('status') ?? '',
+    priority: url.searchParams.get('priority') ?? '',
+    iteration: url.searchParams.get('iteration') ?? '',
+  });
+  return sendJson(res, 200, { ...tree, source: adapter.getMetadata() });
+}
+
+async function handleResourceRequest(req, res, url, method, adapter, config) {
+  if (url.pathname === config.basePath) {
+    if (method === 'GET') {
+      const items = await config.list(adapter, url);
+      return sendJson(res, 200, { [config.listKey]: items });
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = config.validate(body, { partial: false });
+      const created = await config.create(adapter, data);
+      return sendJson(res, 201, { [config.itemKey]: created });
+    }
+    return false;
+  }
+
+  const match = url.pathname.match(config.pattern);
+  if (!match) return false;
+
+  const id = decodeURIComponent(match[1]);
+  if (method === 'GET') {
+    const item = await config.get(adapter, id);
+    return sendJson(res, 200, { [config.itemKey]: item });
+  }
+  if (method === 'PATCH') {
+    const body = await readJsonBody(req);
+    const data = config.validate(body, { partial: true });
+    const updated = await config.update(adapter, id, data);
+    return sendJson(res, 200, { [config.itemKey]: updated });
+  }
+  if (method === 'DELETE') {
+    const result = await config.remove(adapter, id);
+    return sendJson(res, 200, result);
+  }
+  return false;
+}
+
+function handleApiError(res, err) {
+  if (err instanceof ValidationError) {
+    const payload = { error: err.message };
+    if (err.details) payload.details = err.details;
+    return sendJson(res, err.statusCode, payload);
+  }
+  console.error('[API error]', err);
+  return sendJson(res, 500, { error: 'Internal server error.' });
+}
+
 export async function handleApiRequest(req, res, url, adapter) {
   const method = req.method ?? 'GET';
   const pathname = url.pathname;
 
   try {
-    // Health check
     if (method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         status: 'ok',
@@ -65,155 +178,23 @@ export async function handleApiRequest(req, res, url, adapter) {
         timestamp: nowIso(),
       });
     }
-
-    // Active source of truth metadata
     if (method === 'GET' && pathname === '/api/source') {
       return sendJson(res, 200, { source: adapter.getMetadata() });
     }
-
-    // Search valid field options within the active source of truth
     if (method === 'GET' && pathname === '/api/options') {
-      const field = (url.searchParams.get('field') ?? '').trim().toLowerCase();
-      if (!field) {
-        throw new ValidationError(
-          'Query parameter "field" is required. Allowed: assignee, team, iteration, status, priority.',
-          400,
-          { validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
-        );
-      }
-      const query = url.searchParams.get('q') ?? '';
-      const kind = url.searchParams.get('kind') ?? '';
-      const id = url.searchParams.get('id') ?? '';
-      const options = await adapter.searchOptions({ field, query, kind, id });
-      return sendJson(res, 200, {
-        source: adapter.type,
-        field,
-        query,
-        options,
-      });
+      return await handleGetOptions(res, url, adapter);
     }
-
-    // Full hierarchy tree
     if (method === 'GET' && pathname === '/api/tree') {
-      const tree = await adapter.getTree({
-        search: url.searchParams.get('search') ?? '',
-        status: url.searchParams.get('status') ?? '',
-        priority: url.searchParams.get('priority') ?? '',
-        iteration: url.searchParams.get('iteration') ?? '',
-      });
-      return sendJson(res, 200, { ...tree, source: adapter.getMetadata() });
+      return await handleGetTree(res, url, adapter);
     }
 
-    // ---------------- FEATURES ----------------
-    if (pathname === '/api/features') {
-      if (method === 'GET') {
-        const features = await adapter.listFeatures();
-        return sendJson(res, 200, { features });
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(req);
-        const data = validateFeatureInput(body, { partial: false });
-        const created = await adapter.createFeature(data);
-        return sendJson(res, 201, { feature: created });
-      }
-    }
-
-    const featureMatch = pathname.match(/^\/api\/features\/([^/]+)$/);
-    if (featureMatch) {
-      const id = decodeURIComponent(featureMatch[1]);
-      if (method === 'GET') {
-        const feature = await adapter.getFeature(id);
-        return sendJson(res, 200, { feature });
-      }
-      if (method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const data = validateFeatureInput(body, { partial: true });
-        const updated = await adapter.updateFeature(id, data);
-        return sendJson(res, 200, { feature: updated });
-      }
-      if (method === 'DELETE') {
-        const result = await adapter.deleteFeature(id);
-        return sendJson(res, 200, result);
-      }
-    }
-
-    // ---------------- PBIS ----------------
-    if (pathname === '/api/pbis') {
-      if (method === 'GET') {
-        const featureId = url.searchParams.get('feature_id');
-        const pbis = await adapter.listPbis({ featureId });
-        return sendJson(res, 200, { pbis });
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(req);
-        const data = validatePbiInput(body, { partial: false });
-        const created = await adapter.createPbi(data);
-        return sendJson(res, 201, { pbi: created });
-      }
-    }
-
-    const pbiMatch = pathname.match(/^\/api\/pbis\/([^/]+)$/);
-    if (pbiMatch) {
-      const id = decodeURIComponent(pbiMatch[1]);
-      if (method === 'GET') {
-        const pbi = await adapter.getPbi(id);
-        return sendJson(res, 200, { pbi });
-      }
-      if (method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const data = validatePbiInput(body, { partial: true });
-        const updated = await adapter.updatePbi(id, data);
-        return sendJson(res, 200, { pbi: updated });
-      }
-      if (method === 'DELETE') {
-        const result = await adapter.deletePbi(id);
-        return sendJson(res, 200, result);
-      }
-    }
-
-    // ---------------- TASKS ----------------
-    if (pathname === '/api/tasks') {
-      if (method === 'GET') {
-        const pbiIdParam = url.searchParams.get('pbi_id');
-        const pbiId = pbiIdParam === null ? undefined : pbiIdParam;
-        const tasks = await adapter.listTasks({ pbiId });
-        return sendJson(res, 200, { tasks });
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(req);
-        const data = validateTaskInput(body, { partial: false });
-        const created = await adapter.createTask(data);
-        return sendJson(res, 201, { task: created });
-      }
-    }
-
-    const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (taskMatch) {
-      const id = decodeURIComponent(taskMatch[1]);
-      if (method === 'GET') {
-        const task = await adapter.getTask(id);
-        return sendJson(res, 200, { task });
-      }
-      if (method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const data = validateTaskInput(body, { partial: true });
-        const updated = await adapter.updateTask(id, data);
-        return sendJson(res, 200, { task: updated });
-      }
-      if (method === 'DELETE') {
-        const result = await adapter.deleteTask(id);
-        return sendJson(res, 200, result);
-      }
+    for (const config of RESOURCE_CONFIGS) {
+      const handled = await handleResourceRequest(req, res, url, method, adapter, config);
+      if (handled !== false) return handled;
     }
 
     return sendJson(res, 404, { error: `Unknown API endpoint: ${method} ${pathname}` });
   } catch (err) {
-    if (err instanceof ValidationError) {
-      const payload = { error: err.message };
-      if (err.details) payload.details = err.details;
-      return sendJson(res, err.statusCode, payload);
-    }
-    console.error('[API error]', err);
-    return sendJson(res, 500, { error: 'Internal server error.' });
+    return handleApiError(res, err);
   }
 }

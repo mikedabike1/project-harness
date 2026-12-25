@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { openDatabase } from '../src/db.js';
+import { seedDatabase } from '../src/utilities/seed.js';
 import { createAppServer } from '../src/server.js';
 
 describe('Project Harness REST API', () => {
@@ -189,5 +191,75 @@ describe('Project Harness REST API', () => {
     assert.equal(afterDel.json.features.length, 0);
     assert.equal(afterDel.json.stats.pbis.total, 0);
     assert.equal(afterDel.json.stats.tasks.total, 1);
+  });
+
+  it('supports list/get/patch endpoints across features, pbis, tasks, and handles missing/bad requests', async () => {
+    const missingField = await req('GET', '/api/options');
+    assert.equal(missingField.status, 400);
+    assert.ok(Array.isArray(missingField.json.details?.validOptions));
+
+    const unknown = await req('GET', '/api/does-not-exist');
+    assert.equal(unknown.status, 404);
+
+    const createdFeature = await req('POST', '/api/features', { title: 'Coverage Feature' });
+    assert.equal(createdFeature.status, 201);
+    const fid = createdFeature.json.feature.id;
+
+    const listFeatures = await req('GET', '/api/features');
+    assert.equal(listFeatures.status, 200);
+    assert.ok(listFeatures.json.features.some((f) => f.id === fid));
+
+    const getFeature = await req('GET', `/api/features/${fid}`);
+    assert.equal(getFeature.status, 200);
+    assert.equal(getFeature.json.feature.title, 'Coverage Feature');
+
+    const patchFeature = await req('PATCH', `/api/features/${fid}`, { title: 'Updated Feature' });
+    assert.equal(patchFeature.status, 200);
+    assert.equal(patchFeature.json.feature.title, 'Updated Feature');
+
+    const createdPbi = await req('POST', '/api/pbis', { feature_id: fid, title: 'Coverage PBI' });
+    assert.equal(createdPbi.status, 201);
+    const pid = createdPbi.json.pbi.id;
+
+    const listPbis = await req('GET', `/api/pbis?feature_id=${fid}`);
+    assert.equal(listPbis.status, 200);
+    assert.equal(listPbis.json.pbis.length, 1);
+
+    const getPbi = await req('GET', `/api/pbis/${pid}`);
+    assert.equal(getPbi.status, 200);
+
+    const patchPbi = await req('PATCH', `/api/pbis/${pid}`, { title: 'Updated PBI' });
+    assert.equal(patchPbi.status, 200);
+    assert.equal(patchPbi.json.pbi.title, 'Updated PBI');
+
+    const createdTask = await req('POST', '/api/tasks', { pbi_id: pid, title: 'Coverage Task' });
+    assert.equal(createdTask.status, 201);
+    const tid = createdTask.json.task.id;
+
+    const listTasks = await req('GET', `/api/tasks?pbi_id=${pid}`);
+    assert.equal(listTasks.status, 200);
+    assert.equal(listTasks.json.tasks.length, 1);
+
+    const getTask = await req('GET', `/api/tasks/${tid}`);
+    assert.equal(getTask.status, 200);
+
+    const delTask = await req('DELETE', `/api/tasks/${tid}`);
+    assert.equal(delTask.status, 200);
+    const delPbi = await req('DELETE', `/api/pbis/${pid}`);
+    assert.equal(delPbi.status, 200);
+    const delFeature = await req('DELETE', `/api/features/${fid}`);
+    assert.equal(delFeature.status, 200);
+  });
+
+  it('seeds an empty database once and skips re-seeding when data already exists', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const firstRun = seedDatabase(db);
+      assert.equal(firstRun, true);
+      const secondRun = seedDatabase(db);
+      assert.equal(secondRun, false);
+    } finally {
+      db.close();
+    }
   });
 });

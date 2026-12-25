@@ -2,6 +2,12 @@ import { JIRA_CONFIG } from '../config.js';
 import { buildTreeFromCollections } from '../db.js';
 import { ValidationError } from '../validation.js';
 import { SourceOfTruthAdapter } from './base.js';
+import {
+  filterOptionsByQuery,
+  getPriorityOptions,
+  getStaticStatusOptions,
+  unsupportedOptionsFieldError,
+} from './options.js';
 
 function adfToText(node) {
   if (!node) return '';
@@ -286,144 +292,111 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     );
   }
 
-  async searchOptions({ field, query = '', kind = '', id = '' } = {}) {
-    const q = String(query ?? '').trim().toLowerCase();
-    const filterByQuery = (items) =>
-      q
-        ? items.filter(
-            (opt) =>
-              opt.value.toLowerCase().includes(q) ||
-              opt.label.toLowerCase().includes(q)
-          )
-        : items;
+  async searchAssigneeOptions(query) {
+    const users = await this.request(
+      `/rest/api/3/user/search?query=${encodeURIComponent(query)}&maxResults=20`
+    );
+    return (Array.isArray(users) ? users : []).map((u) => ({
+      value: u.displayName || u.emailAddress || u.accountId,
+      label: u.displayName || u.emailAddress || u.accountId,
+      id: u.accountId,
+      meta: u.emailAddress ?? undefined,
+    }));
+  }
 
-    if (field === 'assignee') {
-      const users = await this.request(
-        `/rest/api/3/user/search?query=${encodeURIComponent(query)}&maxResults=20`
-      );
-      return (Array.isArray(users) ? users : []).map((u) => ({
-        value: u.displayName || u.emailAddress || u.accountId,
-        label: u.displayName || u.emailAddress || u.accountId,
-        id: u.accountId,
-        meta: u.emailAddress ?? undefined,
-      }));
-    }
-
-    if (field === 'iteration') {
-      const sprints = await this.fetchBoardSprints();
-      return filterByQuery(
-        sprints.map((s) => ({
-          value: s.name,
-          label: s.name,
-          id: s.id,
-          meta: s.state ?? undefined,
-        }))
-      );
-    }
-
-    if (field === 'team') {
-      const issues = await this.fetchProjectIssues();
-      const teams = new Set();
-      for (const issue of issues) {
-        const team = extractTeam(issue?.fields?.[this.config.teamField]);
-        if (team) teams.add(team);
-      }
-      return filterByQuery(
-        [...teams]
-          .sort((a, b) => a.localeCompare(b))
-          .map((t) => ({ value: t, label: t }))
-      );
-    }
-
-    if (field === 'status') {
-      if (id) {
-        const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}/transitions`);
-        const transitions = res?.transitions ?? [];
-        return filterByQuery(
-          transitions.map((t) => ({
-            value: t.to?.name ?? t.name,
-            label: t.name,
-            id: t.id,
-            meta: t.to?.statusCategory?.name ?? undefined,
-          }))
-        );
-      }
-      const list =
-        kind === 'task'
-          ? ['todo', 'in_progress', 'blocked', 'done']
-          : ['backlog', 'planned', 'in_progress', 'review', 'done'];
-      return filterByQuery(list.map((value) => ({ value, label: value.replace('_', ' ') })));
-    }
-
-    if (field === 'priority') {
-      return filterByQuery(
-        ['low', 'medium', 'high', 'critical'].map((value) => ({
-          value,
-          label: value.charAt(0).toUpperCase() + value.slice(1),
-        }))
-      );
-    }
-
-    throw new ValidationError(
-      `Unsupported options field "${field}". Allowed: assignee, team, iteration, status, priority.`,
-      400,
-      { field, validOptions: ['assignee', 'team', 'iteration', 'status', 'priority'] }
+  async searchIterationOptions(query) {
+    const sprints = await this.fetchBoardSprints();
+    return filterOptionsByQuery(
+      sprints.map((s) => ({
+        value: s.name,
+        label: s.name,
+        id: s.id,
+        meta: s.state ?? undefined,
+      })),
+      query
     );
   }
 
-  async buildFieldsPayload(data, kind, { isCreate = false } = {}) {
-    const fields = {};
-    if (isCreate) {
-      fields.project = { key: this.config.projectKey };
-      fields.issuetype = {
-        name:
-          kind === 'feature'
-            ? this.config.featureIssueType
-            : kind === 'pbi'
-              ? this.config.pbiIssueType
-              : this.config.taskIssueType,
-      };
+  async searchTeamOptions(query) {
+    const issues = await this.fetchProjectIssues();
+    const teams = new Set();
+    for (const issue of issues) {
+      const team = extractTeam(issue?.fields?.[this.config.teamField]);
+      if (team) teams.add(team);
     }
+    return filterOptionsByQuery(
+      [...teams]
+        .sort((a, b) => a.localeCompare(b))
+        .map((t) => ({ value: t, label: t })),
+      query
+    );
+  }
 
-    if (data.title !== undefined) fields.summary = data.title;
-    if (data.description !== undefined) fields.description = textToAdf(data.description);
-    if (data.priority !== undefined) fields.priority = { name: priorityToJiraName(data.priority) };
+  async searchStatusOptions(query, kind, id) {
+    if (!id) return getStaticStatusOptions(kind, query);
+    const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}/transitions`);
+    const transitions = res?.transitions ?? [];
+    return filterOptionsByQuery(
+      transitions.map((t) => ({
+        value: t.to?.name ?? t.name,
+        label: t.name,
+        id: t.id,
+        meta: t.to?.statusCategory?.name ?? undefined,
+      })),
+      query
+    );
+  }
 
+  async searchOptions({ field, query = '', kind = '', id = '' } = {}) {
+    const handlers = {
+      assignee: () => this.searchAssigneeOptions(query),
+      iteration: () => this.searchIterationOptions(query),
+      team: () => this.searchTeamOptions(query),
+      status: () => this.searchStatusOptions(query, kind, id),
+      priority: () => getPriorityOptions(query),
+    };
+    const handler = handlers[field];
+    if (!handler) throw unsupportedOptionsFieldError(field);
+    return handler();
+  }
+
+  resolveIssueTypeName(kind) {
+    const typeMap = {
+      feature: this.config.featureIssueType,
+      pbi: this.config.pbiIssueType,
+      task: this.config.taskIssueType,
+    };
+    return typeMap[kind] ?? this.config.taskIssueType;
+  }
+
+  async applyJiraRelations(fields, data) {
     if (data.assignee !== undefined) {
-      if (!data.assignee) {
-        fields.assignee = null;
-      } else {
-        const accountId = await this.resolveAccountId(data.assignee);
-        fields.assignee = { accountId };
-      }
+      fields.assignee = data.assignee
+        ? { accountId: await this.resolveAccountId(data.assignee) }
+        : null;
     }
-
     if (data.team !== undefined && this.config.teamField) {
       fields[this.config.teamField] = data.team ? { name: data.team } : null;
     }
-
     if (data.iteration !== undefined && this.config.sprintField) {
-      if (!data.iteration) {
-        fields[this.config.sprintField] = null;
-      } else {
-        const sprintId = await this.resolveSprintId(data.iteration);
-        fields[this.config.sprintField] = sprintId;
-      }
+      fields[this.config.sprintField] = data.iteration
+        ? await this.resolveSprintId(data.iteration)
+        : null;
     }
+  }
 
+  applyKindSpecificFields(fields, data, kind) {
     if (kind === 'feature' && data.target_date !== undefined) {
       fields.duedate = data.target_date;
+      return;
     }
-
     if (kind === 'pbi') {
-      if (data.feature_id !== undefined && data.feature_id) {
-        fields.parent = { key: String(data.feature_id) };
-      }
+      if (data.feature_id) fields.parent = { key: String(data.feature_id) };
       if (data.story_points !== undefined && this.config.storyPointsField) {
         fields[this.config.storyPointsField] = data.story_points;
       }
+      return;
     }
-
     if (kind === 'task') {
       if (data.pbi_id !== undefined) {
         fields.parent = data.pbi_id ? { key: String(data.pbi_id) } : null;
@@ -434,7 +407,20 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         };
       }
     }
+  }
 
+  async buildFieldsPayload(data, kind, { isCreate = false } = {}) {
+    const fields = {};
+    if (isCreate) {
+      fields.project = { key: this.config.projectKey };
+      fields.issuetype = { name: this.resolveIssueTypeName(kind) };
+    }
+    if (data.title !== undefined) fields.summary = data.title;
+    if (data.description !== undefined) fields.description = textToAdf(data.description);
+    if (data.priority !== undefined) fields.priority = { name: priorityToJiraName(data.priority) };
+
+    await this.applyJiraRelations(fields, data);
+    this.applyKindSpecificFields(fields, data, kind);
     return fields;
   }
 
