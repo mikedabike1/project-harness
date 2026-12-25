@@ -19,7 +19,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=13" />
   </head>
   <body>
     <div class="app-shell">
@@ -106,8 +106,8 @@
             <option value="done">Done</option>
           </select>
 
-          <select id="priority-filter" class="filter-select" aria-label="Filter by priority">
-            <option value="">All priorities</option>
+          <select id="priority-filter" class="filter-select" aria-label="Filter by urgency">
+            <option value="">All urgencies</option>
             <option value="critical">Critical</option>
             <option value="high">High</option>
             <option value="medium">Medium</option>
@@ -118,7 +118,6 @@
             <option value="">All iterations</option>
           </select>
 
-          <button type="button" id="expand-collapse-btn" class="btn btn-ghost">Collapse all</button>
           <button type="button" id="clear-filters-btn" class="btn btn-ghost" hidden>Clear</button>
         </div>
       </section>
@@ -161,6 +160,6 @@
     <!-- Toast container -->
     <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-    <script type="module" src="/app.js"></script>
+    <script type="module" src="/app.js?v=13"></script>
   </body>
 </html>

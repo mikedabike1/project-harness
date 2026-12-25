@@ -1,5 +1,83 @@
-import { DB_PATH } from './config.js';
-import { nowIso, openDatabase } from './db.js';
+import { DB_PATH } from '../config.js';
+import { nowIso, openDatabase } from '../db.js';
+
+function createSeedStatements(db) {
+  return {
+    insertFeature: db.prepare(`
+      INSERT INTO features (title, description, status, priority, assignee, team, iteration, target_date, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    setFeatureKey: db.prepare(`UPDATE features SET key = 'FEA-' || id WHERE id = ?`),
+    insertPbi: db.prepare(`
+      INSERT INTO pbis (feature_id, title, description, acceptance_criteria, status, priority, assignee, team, iteration, story_points, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    setPbiKey: db.prepare(`UPDATE pbis SET key = 'PBI-' || id WHERE id = ?`),
+    insertTask: db.prepare(`
+      INSERT INTO tasks (pbi_id, title, description, status, priority, assignee, team, iteration, estimate_hours, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    setTaskKey: db.prepare(`UPDATE tasks SET key = 'TSK-' || id WHERE id = ?`),
+  };
+}
+
+function insertTaskRecord(stmts, pbiId, task, sortOrder, now) {
+  const info = stmts.insertTask.run(
+    pbiId,
+    task.title,
+    task.description ?? '',
+    task.status,
+    task.priority,
+    task.assignee ?? '',
+    task.team ?? '',
+    task.iteration ?? '',
+    task.estimate_hours ?? null,
+    sortOrder,
+    now,
+    now
+  );
+  stmts.setTaskKey.run(Number(info.lastInsertRowid));
+}
+
+function insertPbiRecord(stmts, featureId, pbi, sortOrder, now) {
+  const info = stmts.insertPbi.run(
+    featureId,
+    pbi.title,
+    pbi.description,
+    pbi.acceptance_criteria ?? '',
+    pbi.status,
+    pbi.priority,
+    pbi.assignee ?? '',
+    pbi.team ?? '',
+    pbi.iteration ?? '',
+    pbi.story_points ?? null,
+    sortOrder,
+    now,
+    now
+  );
+  const pbiId = Number(info.lastInsertRowid);
+  stmts.setPbiKey.run(pbiId);
+  (pbi.tasks ?? []).forEach((t, tIdx) => insertTaskRecord(stmts, pbiId, t, tIdx, now));
+}
+
+function insertFeatureHierarchy(stmts, now, feature, pbis) {
+  const info = stmts.insertFeature.run(
+    feature.title,
+    feature.description,
+    feature.status,
+    feature.priority,
+    feature.assignee ?? '',
+    feature.team ?? '',
+    feature.iteration ?? '',
+    feature.target_date ?? null,
+    feature.sort_order ?? 0,
+    now,
+    now
+  );
+  const featureId = Number(info.lastInsertRowid);
+  stmts.setFeatureKey.run(featureId);
+  pbis.forEach((p, pIdx) => insertPbiRecord(stmts, featureId, p, pIdx, now));
+}
 
 export function seedDatabase(db) {
   const count = db.prepare('SELECT COUNT(*) AS count FROM features').get().count;
@@ -9,80 +87,9 @@ export function seedDatabase(db) {
   }
 
   const now = nowIso();
-
-  const insertFeature = db.prepare(`
-    INSERT INTO features (title, description, status, priority, assignee, team, iteration, target_date, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const setFeatureKey = db.prepare(`UPDATE features SET key = 'FEA-' || id WHERE id = ?`);
-
-  const insertPbi = db.prepare(`
-    INSERT INTO pbis (feature_id, title, description, acceptance_criteria, status, priority, assignee, team, iteration, story_points, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const setPbiKey = db.prepare(`UPDATE pbis SET key = 'PBI-' || id WHERE id = ?`);
-
-  const insertTask = db.prepare(`
-    INSERT INTO tasks (pbi_id, title, description, status, priority, assignee, team, iteration, estimate_hours, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const setTaskKey = db.prepare(`UPDATE tasks SET key = 'TSK-' || id WHERE id = ?`);
-
-  const addFeature = (f, pbis) => {
-    const fInfo = insertFeature.run(
-      f.title,
-      f.description,
-      f.status,
-      f.priority,
-      f.assignee ?? '',
-      f.team ?? '',
-      f.iteration ?? '',
-      f.target_date ?? null,
-      f.sort_order ?? 0,
-      now,
-      now
-    );
-    const featureId = Number(fInfo.lastInsertRowid);
-    setFeatureKey.run(featureId);
-
-    pbis.forEach((p, pIdx) => {
-      const pInfo = insertPbi.run(
-        featureId,
-        p.title,
-        p.description,
-        p.acceptance_criteria ?? '',
-        p.status,
-        p.priority,
-        p.assignee ?? '',
-        p.team ?? '',
-        p.iteration ?? '',
-        p.story_points ?? null,
-        pIdx,
-        now,
-        now
-      );
-      const pbiId = Number(pInfo.lastInsertRowid);
-      setPbiKey.run(pbiId);
-
-      (p.tasks ?? []).forEach((t, tIdx) => {
-        const tInfo = insertTask.run(
-          pbiId,
-          t.title,
-          t.description ?? '',
-          t.status,
-          t.priority,
-          t.assignee ?? '',
-          t.team ?? '',
-          t.iteration ?? '',
-          t.estimate_hours ?? null,
-          tIdx,
-          now,
-          now
-        );
-        setTaskKey.run(Number(tInfo.lastInsertRowid));
-      });
-    });
-  };
+  const stmts = createSeedStatements(db);
+  const { insertTask, setTaskKey } = stmts;
+  const addFeature = (f, pbis) => insertFeatureHierarchy(stmts, now, f, pbis);
 
   addFeature(
     {

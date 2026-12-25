@@ -331,6 +331,37 @@ describe('Source of Truth Adapters', () => {
 
     const statusOpts = await adapter.searchOptions({ field: 'status', id: 'PH-1' });
     assert.deepEqual(statusOpts.map((o) => o.value), ['In Review']);
+
+    const staticStatus = await adapter.searchOptions({ field: 'status', kind: 'task' });
+    assert.ok(staticStatus.some((o) => o.value === 'blocked'));
+
+    const priorityOpts = await adapter.searchOptions({ field: 'priority', query: 'hi' });
+    assert.deepEqual(priorityOpts.map((o) => o.value), ['high']);
+
+    const assigneeOpts = await adapter.searchOptions({ field: 'assignee', query: 'al' });
+    assert.equal(assigneeOpts[0].value, 'Alice');
+
+    const teamOpts = await adapter.searchOptions({ field: 'team' });
+    assert.deepEqual(teamOpts, []);
+
+    await assert.rejects(
+      () => adapter.searchOptions({ field: 'invalid' }),
+      (err) => err.statusCode === 400
+    );
+
+    const pbiFields = await adapter.buildFieldsPayload(
+      { feature_id: 'PH-1', story_points: 3, assignee: '', iteration: '' },
+      'pbi'
+    );
+    assert.deepEqual(pbiFields.parent, { key: 'PH-1' });
+    assert.equal(pbiFields.assignee, null);
+
+    const taskFields = await adapter.buildFieldsPayload(
+      { pbi_id: null, estimate_hours: 4, target_date: '2027-01-01' },
+      'task'
+    );
+    assert.equal(taskFields.parent, null);
+    assert.deepEqual(taskFields.timetracking, { originalEstimate: '4h' });
   });
 
   it('GitLabAdapter serves 422 errors with valid options on unmatched user/milestone and supports searchOptions', async () => {
@@ -370,5 +401,19 @@ describe('Source of Truth Adapters', () => {
 
     const userOpts = await adapter.searchOptions({ field: 'assignee', query: 'da' });
     assert.deepEqual(userOpts.map((o) => o.value), ['dana']);
+
+    const iterOpts = await adapter.searchOptions({ field: 'iteration', query: '5' });
+    assert.deepEqual(iterOpts.map((o) => o.value), ['Sprint 5']);
+
+    const statusOpts = await adapter.searchOptions({ field: 'status', kind: 'pbi' });
+    assert.ok(statusOpts.some((o) => o.value === 'review'));
+
+    const priorityOpts = await adapter.searchOptions({ field: 'priority', query: 'crit' });
+    assert.deepEqual(priorityOpts.map((o) => o.value), ['critical']);
+
+    await assert.rejects(
+      () => adapter.searchOptions({ field: 'invalid' }),
+      (err) => err.statusCode === 400
+    );
   });
 });

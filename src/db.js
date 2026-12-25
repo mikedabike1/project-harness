@@ -112,134 +112,100 @@ export function nowIso() {
   return new Date().toISOString();
 }
 
-export function buildTreeFromCollections(
-  { features = [], pbis = [], tasks = [] },
-  { search = '', status = '', priority = '', iteration = '' } = {}
-) {
+function groupTasksByPbi(tasks) {
   const tasksByPbi = new Map();
   const standaloneTasks = [];
 
   for (const task of tasks) {
     if (task.pbi_id === null || task.pbi_id === undefined || task.pbi_id === '') {
       standaloneTasks.push(task);
-    } else {
-      const pbiKey = String(task.pbi_id);
-      if (!tasksByPbi.has(pbiKey)) {
-        tasksByPbi.set(pbiKey, []);
-      }
-      tasksByPbi.get(pbiKey).push(task);
+      continue;
     }
+    const pbiKey = String(task.pbi_id);
+    if (!tasksByPbi.has(pbiKey)) tasksByPbi.set(pbiKey, []);
+    tasksByPbi.get(pbiKey).push(task);
   }
+  return { tasksByPbi, standaloneTasks };
+}
 
+function groupPbisByFeature(pbis, tasksByPbi) {
   const pbisByFeature = new Map();
   for (const pbi of pbis) {
     const pbiTasks = tasksByPbi.get(String(pbi.id)) ?? [];
-    const doneCount = pbiTasks.filter((t) => t.status === 'done').length;
     const enrichedPbi = {
       ...pbi,
       tasks: pbiTasks,
       metrics: {
         taskCount: pbiTasks.length,
-        taskDoneCount: doneCount,
+        taskDoneCount: pbiTasks.filter((t) => t.status === 'done').length,
       },
     };
     const fKey = String(pbi.feature_id);
-    if (!pbisByFeature.has(fKey)) {
-      pbisByFeature.set(fKey, []);
-    }
+    if (!pbisByFeature.has(fKey)) pbisByFeature.set(fKey, []);
     pbisByFeature.get(fKey).push(enrichedPbi);
   }
+  return pbisByFeature;
+}
 
+function createItemFilter({ search = '', status = '', priority = '', iteration = '' }) {
   const q = search.trim().toLowerCase();
   const iterFilter = iteration.trim().toLowerCase();
-  const matchesFilters = (item) => {
+  const hasAttributeFilter = Boolean(status || priority || iterFilter);
+  const hasFilter = Boolean(q || hasAttributeFilter);
+
+  const matches = (item) => {
     if (priority && item.priority !== priority) return false;
     if (status && item.status !== status) return false;
     if (iterFilter && (item.iteration ?? '').trim().toLowerCase() !== iterFilter) return false;
-    if (q) {
-      const hay = [
-        item.key,
-        item.title,
-        item.description,
-        item.acceptance_criteria,
-        item.assignee,
-        item.team,
-        item.iteration,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
+    if (!q) return true;
+    const hay = [
+      item.key,
+      item.title,
+      item.description,
+      item.acceptance_criteria,
+      item.assignee,
+      item.team,
+      item.iteration,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
   };
 
-  const hasFilter = Boolean(q || status || priority || iterFilter);
+  return { hasFilter, hasAttributeFilter, matches };
+}
 
-  const enrichedFeatures = [];
-  for (const feature of features) {
-    const allPbis = pbisByFeature.get(String(feature.id)) ?? [];
-    const totalTasks = allPbis.reduce((sum, p) => sum + p.metrics.taskCount, 0);
-    const totalTasksDone = allPbis.reduce((sum, p) => sum + p.metrics.taskDoneCount, 0);
-    const totalPoints = allPbis.reduce((sum, p) => sum + (p.story_points ?? 0), 0);
+function filterFeaturePbis(feature, allPbis, filter) {
+  if (!filter.hasFilter) return allPbis;
 
-    let filteredPbis = allPbis;
-    if (hasFilter) {
-      const featureSelfMatches = matchesFilters(feature);
-      filteredPbis = allPbis
-        .map((pbi) => {
-          const pbiSelfMatches = matchesFilters(pbi);
-          const matchingTasks = pbi.tasks.filter((t) => matchesFilters(t));
-          if (pbiSelfMatches) {
-            return pbi;
-          }
-          if (matchingTasks.length > 0) {
-            return { ...pbi, tasks: matchingTasks };
-          }
-          if (featureSelfMatches && !status && !priority && !iterFilter) {
-            return pbi;
-          }
-          return null;
-        })
-        .filter(Boolean);
+  const featureSelfMatches = filter.matches(feature);
+  const filteredPbis = allPbis
+    .map((pbi) => {
+      if (filter.matches(pbi)) return pbi;
+      const matchingTasks = pbi.tasks.filter(filter.matches);
+      if (matchingTasks.length > 0) return { ...pbi, tasks: matchingTasks };
+      if (featureSelfMatches && !filter.hasAttributeFilter) return pbi;
+      return null;
+    })
+    .filter(Boolean);
 
-      if (!featureSelfMatches && filteredPbis.length === 0) {
-        continue;
-      }
-    }
+  if (!featureSelfMatches && filteredPbis.length === 0) return null;
+  return filteredPbis;
+}
 
-    enrichedFeatures.push({
-      ...feature,
-      pbis: filteredPbis,
-      metrics: {
-        pbiCount: allPbis.length,
-        pbiDoneCount: allPbis.filter((p) => p.status === 'done').length,
-        taskCount: totalTasks,
-        taskDoneCount: totalTasksDone,
-        storyPoints: totalPoints,
-      },
-    });
+function collectUniqueValues(items, field) {
+  const values = new Set();
+  for (const item of items) {
+    const val = item[field]?.trim();
+    if (val) values.add(val);
   }
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
 
-  const filteredStandaloneTasks = hasFilter
-    ? standaloneTasks.filter((t) => matchesFilters(t))
-    : standaloneTasks;
-
-  const iterationSet = new Set();
-  for (const item of [...features, ...pbis, ...tasks]) {
-    if (item.iteration && item.iteration.trim()) {
-      iterationSet.add(item.iteration.trim());
-    }
-  }
-
-  const teamSet = new Set();
-  for (const item of [...features, ...pbis, ...tasks]) {
-    if (item.team && item.team.trim()) {
-      teamSet.add(item.team.trim());
-    }
-  }
-
-  const stats = {
+function computeWorkspaceStats({ features, pbis, tasks, standaloneCount }) {
+  const allItems = [...features, ...pbis, ...tasks];
+  return {
     features: {
       total: features.length,
       done: features.filter((f) => f.status === 'done').length,
@@ -256,16 +222,44 @@ export function buildTreeFromCollections(
       done: tasks.filter((t) => t.status === 'done').length,
       inProgress: tasks.filter((t) => t.status === 'in_progress').length,
       blocked: tasks.filter((t) => t.status === 'blocked').length,
-      standalone: standaloneTasks.length,
+      standalone: standaloneCount,
     },
-    iterations: [...iterationSet].sort((a, b) => a.localeCompare(b)),
-    teams: [...teamSet].sort((a, b) => a.localeCompare(b)),
+    iterations: collectUniqueValues(allItems, 'iteration'),
+    teams: collectUniqueValues(allItems, 'team'),
   };
+}
+
+export function buildTreeFromCollections(
+  { features = [], pbis = [], tasks = [] },
+  filters = {}
+) {
+  const { tasksByPbi, standaloneTasks } = groupTasksByPbi(tasks);
+  const pbisByFeature = groupPbisByFeature(pbis, tasksByPbi);
+  const filter = createItemFilter(filters);
+
+  const enrichedFeatures = [];
+  for (const feature of features) {
+    const allPbis = pbisByFeature.get(String(feature.id)) ?? [];
+    const filteredPbis = filterFeaturePbis(feature, allPbis, filter);
+    if (filteredPbis === null) continue;
+
+    enrichedFeatures.push({
+      ...feature,
+      pbis: filteredPbis,
+      metrics: {
+        pbiCount: allPbis.length,
+        pbiDoneCount: allPbis.filter((p) => p.status === 'done').length,
+        taskCount: allPbis.reduce((sum, p) => sum + p.metrics.taskCount, 0),
+        taskDoneCount: allPbis.reduce((sum, p) => sum + p.metrics.taskDoneCount, 0),
+        storyPoints: allPbis.reduce((sum, p) => sum + (p.story_points ?? 0), 0),
+      },
+    });
+  }
 
   return {
     features: enrichedFeatures,
-    standaloneTasks: filteredStandaloneTasks,
-    stats,
+    standaloneTasks: filter.hasFilter ? standaloneTasks.filter(filter.matches) : standaloneTasks,
+    stats: computeWorkspaceStats({ features, pbis, tasks, standaloneCount: standaloneTasks.length }),
   };
 }
 
