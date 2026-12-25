@@ -33,19 +33,31 @@ function textToAdf(text) {
   };
 }
 
+function normalizeTaskStatusFromJira(name, cat) {
+  if (name.includes('block')) return 'blocked';
+  if (name.includes('review') || name.includes('qa')) return 'ready_for_review';
+  if (name.includes('plan')) return 'in_planning';
+  if (name.includes('done') || name.includes('closed') || name.includes('resolved') || cat === 'done') {
+    return 'done';
+  }
+  if (name.includes('progress') || name.includes('implement') || name.includes('doing') || cat === 'indeterminate') {
+    return 'implementation';
+  }
+  return 'todo';
+}
+
 function normalizeStatusFromJira(statusObj, kind) {
   const name = (statusObj?.name ?? '').toLowerCase();
   const cat = (statusObj?.statusCategory?.key ?? '').toLowerCase();
+  if (kind === 'task') return normalizeTaskStatusFromJira(name, cat);
 
-  if (name.includes('block')) return kind === 'task' ? 'blocked' : 'in_progress';
-  if (name.includes('review') || name.includes('qa')) return kind === 'task' ? 'in_progress' : 'review';
-  if (name.includes('progress') || name.includes('doing') || cat === 'indeterminate') {
+  if (name.includes('review') || name.includes('qa')) return 'review';
+  if (name.includes('block') || name.includes('progress') || name.includes('doing') || cat === 'indeterminate') {
     return 'in_progress';
   }
   if (name.includes('done') || name.includes('closed') || name.includes('resolved') || cat === 'done') {
     return 'done';
   }
-  if (kind === 'task') return 'todo';
   if (name.includes('plan') || name.includes('ready') || name.includes('selected')) return 'planned';
   return 'backlog';
 }
@@ -95,25 +107,23 @@ function extractAssignee(rawAssignee) {
   return rawAssignee.displayName ?? rawAssignee.name ?? rawAssignee.emailAddress ?? rawAssignee.accountId ?? '';
 }
 
+const TRANSITION_KEYWORDS = {
+  done: ['done', 'complete', 'close', 'resolve'],
+  in_progress: ['progress', 'start', 'doing'],
+  implementation: ['implement', 'progress', 'start', 'doing'],
+  in_planning: ['plan', 'design', 'ready'],
+  ready_for_review: ['review', 'qa'],
+  review: ['review', 'qa'],
+  blocked: ['block'],
+  planned: ['plan', 'ready', 'selected'],
+  todo: ['to do', 'todo', 'open'],
+  backlog: ['backlog', 'open'],
+};
+
 function matchesTransition(targetStatus, transition) {
   const name = `${transition?.name ?? ''} ${transition?.to?.name ?? ''}`.toLowerCase();
-  switch (targetStatus) {
-    case 'done':
-      return name.includes('done') || name.includes('complete') || name.includes('close') || name.includes('resolve');
-    case 'in_progress':
-      return name.includes('progress') || name.includes('start') || name.includes('doing');
-    case 'review':
-      return name.includes('review') || name.includes('qa');
-    case 'blocked':
-      return name.includes('block');
-    case 'planned':
-      return name.includes('plan') || name.includes('ready') || name.includes('selected');
-    case 'todo':
-      return name.includes('to do') || name.includes('todo') || name.includes('open');
-    case 'backlog':
-    default:
-      return name.includes('backlog') || name.includes('open');
-  }
+  const keywords = TRANSITION_KEYWORDS[targetStatus] ?? TRANSITION_KEYWORDS.backlog;
+  return keywords.some((kw) => name.includes(kw));
 }
 
 export class JiraAdapter extends SourceOfTruthAdapter {

@@ -3,8 +3,37 @@ export type WorkItemKind = 'feature' | 'pbi' | 'task';
 export type Priority = 'low' | 'medium' | 'high' | 'critical';
 
 export type WorkItemStatus = 'backlog' | 'planned' | 'in_progress' | 'review' | 'done';
-export type TaskStatus = 'todo' | 'in_progress' | 'blocked' | 'done';
+export type TaskStatus =
+  | 'todo'
+  | 'in_planning'
+  | 'implementation'
+  | 'ready_for_review'
+  | 'blocked'
+  | 'done';
 export type AnyStatus = WorkItemStatus | TaskStatus;
+
+export type ClaudeSessionState = 'running' | 'completed' | 'needs_input' | 'error' | 'stopped';
+
+export interface ClaudeSessionSummary {
+  taskId: string;
+  taskKey: string;
+  taskTitle: string;
+  stage: TaskStatus;
+  sessionName: string;
+  state: ClaudeSessionState;
+  reason: string;
+  active: boolean;
+  pid: number | null;
+  exitCode: number | null;
+  command: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface ClaudeSessionSnapshot {
+  session: ClaudeSessionSummary | null;
+  buffer: string;
+}
 
 export type ViewMode = 'hierarchy' | 'board';
 export type DrillLevel = 0 | 1 | 2;

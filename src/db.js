@@ -27,6 +27,79 @@ function ensureColumn(db, table, column, definition) {
   }
 }
 
+const TASKS_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS tasks (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    key            TEXT UNIQUE,
+    pbi_id         INTEGER,
+    title          TEXT NOT NULL,
+    description    TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'todo'
+                   CHECK (status IN ('todo', 'in_planning', 'implementation', 'ready_for_review', 'blocked', 'done')),
+    priority       TEXT NOT NULL DEFAULT 'medium'
+                   CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+    assignee       TEXT NOT NULL DEFAULT '',
+    team           TEXT NOT NULL DEFAULT '',
+    iteration      TEXT NOT NULL DEFAULT '',
+    estimate_hours REAL,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    FOREIGN KEY (pbi_id) REFERENCES pbis(id) ON DELETE CASCADE
+  );
+`;
+
+export function migrateLegacyTasksTable(db) {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
+    .get();
+  if (!row || row.sql.includes('in_planning')) return false;
+
+  ensureColumn(db, 'tasks', 'team', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'tasks', 'iteration', "TEXT NOT NULL DEFAULT ''");
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE tasks_migrated (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        key            TEXT UNIQUE,
+        pbi_id         INTEGER,
+        title          TEXT NOT NULL,
+        description    TEXT NOT NULL DEFAULT '',
+        status         TEXT NOT NULL DEFAULT 'todo'
+                       CHECK (status IN ('todo', 'in_planning', 'implementation', 'ready_for_review', 'blocked', 'done')),
+        priority       TEXT NOT NULL DEFAULT 'medium'
+                       CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+        assignee       TEXT NOT NULL DEFAULT '',
+        team           TEXT NOT NULL DEFAULT '',
+        iteration      TEXT NOT NULL DEFAULT '',
+        estimate_hours REAL,
+        sort_order     INTEGER NOT NULL DEFAULT 0,
+        created_at     TEXT NOT NULL,
+        updated_at     TEXT NOT NULL,
+        FOREIGN KEY (pbi_id) REFERENCES pbis(id) ON DELETE CASCADE
+      );
+      INSERT INTO tasks_migrated (
+        id, key, pbi_id, title, description, status, priority,
+        assignee, team, iteration, estimate_hours, sort_order, created_at, updated_at
+      )
+      SELECT
+        id, key, pbi_id, title, description,
+        CASE WHEN status = 'in_progress' THEN 'implementation' ELSE status END,
+        priority, assignee, team, iteration, estimate_hours, sort_order, created_at, updated_at
+      FROM tasks;
+      DROP TABLE tasks;
+      ALTER TABLE tasks_migrated RENAME TO tasks;
+      COMMIT;
+    `);
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+  return true;
+}
+
 export function migrate(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS features (
@@ -68,26 +141,20 @@ export function migrate(db) {
       FOREIGN KEY (feature_id) REFERENCES features(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE IF NOT EXISTS tasks (
-      id             INTEGER PRIMARY KEY AUTOINCREMENT,
-      key            TEXT UNIQUE,
-      pbi_id         INTEGER,
-      title          TEXT NOT NULL,
-      description    TEXT NOT NULL DEFAULT '',
-      status         TEXT NOT NULL DEFAULT 'todo'
-                     CHECK (status IN ('todo', 'in_progress', 'blocked', 'done')),
-      priority       TEXT NOT NULL DEFAULT 'medium'
-                     CHECK (priority IN ('low', 'medium', 'high', 'critical')),
-      assignee       TEXT NOT NULL DEFAULT '',
-      team           TEXT NOT NULL DEFAULT '',
-      iteration      TEXT NOT NULL DEFAULT '',
-      estimate_hours REAL,
-      sort_order     INTEGER NOT NULL DEFAULT 0,
-      created_at     TEXT NOT NULL,
-      updated_at     TEXT NOT NULL,
-      FOREIGN KEY (pbi_id) REFERENCES pbis(id) ON DELETE CASCADE
-    );
+    ${TASKS_TABLE_DDL}
 
+    CREATE TABLE IF NOT EXISTS claude_task_sessions (
+      task_id      TEXT PRIMARY KEY,
+      session_name TEXT NOT NULL,
+      stage        TEXT NOT NULL,
+      has_history  INTEGER NOT NULL DEFAULT 0,
+      updated_at   TEXT NOT NULL
+    );
+  `);
+
+  migrateLegacyTasksTable(db);
+
+  db.exec(`
     CREATE INDEX IF NOT EXISTS idx_pbis_feature_id ON pbis(feature_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_pbi_id ON tasks(pbi_id);
     CREATE INDEX IF NOT EXISTS idx_features_status ON features(status);
@@ -220,7 +287,9 @@ function computeWorkspaceStats({ features, pbis, tasks, standaloneCount }) {
     tasks: {
       total: tasks.length,
       done: tasks.filter((t) => t.status === 'done').length,
-      inProgress: tasks.filter((t) => t.status === 'in_progress').length,
+      inProgress: tasks.filter((t) =>
+        ['in_planning', 'implementation', 'ready_for_review'].includes(t.status)
+      ).length,
       blocked: tasks.filter((t) => t.status === 'blocked').length,
       standalone: standaloneCount,
     },

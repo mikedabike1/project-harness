@@ -1,7 +1,10 @@
 import type {
   ApiError,
+  ClaudeSessionSnapshot,
+  ClaudeSessionSummary,
   FieldOption,
   FilterState,
+  TaskStatus,
   TreeResponse,
   WorkItemKind,
 } from '../types/domain';
@@ -65,4 +68,59 @@ export async function updateWorkItem(
 
 export async function deleteWorkItem(kind: WorkItemKind, id: number | string) {
   return apiRequest(endpointFor(kind, id), { method: 'DELETE' });
+}
+
+export async function fetchClaudeSessions(): Promise<ClaudeSessionSummary[]> {
+  const data = await apiRequest<{ sessions?: ClaudeSessionSummary[] }>('/api/claude/sessions');
+  return data.sessions ?? [];
+}
+
+export async function fetchClaudeSessionSnapshot(
+  taskId: number | string
+): Promise<ClaudeSessionSnapshot> {
+  return apiRequest<ClaudeSessionSnapshot>(
+    `/api/claude/sessions/${encodeURIComponent(String(taskId))}`
+  );
+}
+
+export async function startClaudeSession(
+  taskId: number | string,
+  options: { forceFresh?: boolean; stage?: TaskStatus } = {}
+): Promise<ClaudeSessionSummary> {
+  const data = await apiRequest<{ session: ClaudeSessionSummary }>(
+    `/api/claude/sessions/${encodeURIComponent(String(taskId))}/start`,
+    {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }
+  );
+  return data.session;
+}
+
+export async function sendClaudeInput(taskId: number | string, data: string): Promise<void> {
+  await apiRequest(`/api/claude/sessions/${encodeURIComponent(String(taskId))}/input`, {
+    method: 'POST',
+    body: JSON.stringify({ data }),
+  });
+}
+
+export async function resizeClaudeSession(
+  taskId: number | string,
+  cols: number,
+  rows: number
+): Promise<void> {
+  await apiRequest(`/api/claude/sessions/${encodeURIComponent(String(taskId))}/resize`, {
+    method: 'POST',
+    body: JSON.stringify({ cols, rows }),
+  });
+}
+
+export async function stopClaudeSession(
+  taskId: number | string
+): Promise<ClaudeSessionSummary | null> {
+  const data = await apiRequest<{ session: ClaudeSessionSummary | null }>(
+    `/api/claude/sessions/${encodeURIComponent(String(taskId))}/stop`,
+    { method: 'POST' }
+  );
+  return data.session;
 }

@@ -1,3 +1,4 @@
+import { handleClaudeRoute, resolveTaskParentContext } from './claude/routes.js';
 import { nowIso } from './db.js';
 import {
   ValidationError,
@@ -94,6 +95,12 @@ const RESOURCE_CONFIGS = [
   },
 ];
 
+async function syncTaskClaudeLifecycle(adapter, claudeManager, prevTask, nextTask) {
+  if (!claudeManager || !nextTask) return;
+  const parentContext = await resolveTaskParentContext(adapter, nextTask);
+  claudeManager.handleTaskLifecycle(prevTask, nextTask, parentContext);
+}
+
 async function handleGetOptions(res, url, adapter) {
   const field = (url.searchParams.get('field') ?? '').trim().toLowerCase();
   if (!field) {
@@ -120,25 +127,24 @@ async function handleGetTree(res, url, adapter) {
   return sendJson(res, 200, { ...tree, source: adapter.getMetadata() });
 }
 
-async function handleResourceRequest(req, res, url, method, adapter, config) {
-  if (url.pathname === config.basePath) {
-    if (method === 'GET') {
-      const items = await config.list(adapter, url);
-      return sendJson(res, 200, { [config.listKey]: items });
-    }
-    if (method === 'POST') {
-      const body = await readJsonBody(req);
-      const data = config.validate(body, { partial: false });
-      const created = await config.create(adapter, data);
-      return sendJson(res, 201, { [config.itemKey]: created });
-    }
-    return false;
+async function handleCollectionRoute(req, res, url, method, adapter, config, claudeManager) {
+  if (method === 'GET') {
+    const items = await config.list(adapter, url);
+    return sendJson(res, 200, { [config.listKey]: items });
   }
+  if (method === 'POST') {
+    const body = await readJsonBody(req);
+    const data = config.validate(body, { partial: false });
+    const created = await config.create(adapter, data);
+    if (config.itemKey === 'task') {
+      await syncTaskClaudeLifecycle(adapter, claudeManager, null, created);
+    }
+    return sendJson(res, 201, { [config.itemKey]: created });
+  }
+  return false;
+}
 
-  const match = url.pathname.match(config.pattern);
-  if (!match) return false;
-
-  const id = decodeURIComponent(match[1]);
+async function handleItemRoute(req, res, method, adapter, config, id, claudeManager) {
   if (method === 'GET') {
     const item = await config.get(adapter, id);
     return sendJson(res, 200, { [config.itemKey]: item });
@@ -146,14 +152,34 @@ async function handleResourceRequest(req, res, url, method, adapter, config) {
   if (method === 'PATCH') {
     const body = await readJsonBody(req);
     const data = config.validate(body, { partial: true });
+    const prevTask =
+      config.itemKey === 'task' && claudeManager && data.status !== undefined
+        ? await adapter.getTask(id)
+        : null;
     const updated = await config.update(adapter, id, data);
+    if (config.itemKey === 'task') {
+      await syncTaskClaudeLifecycle(adapter, claudeManager, prevTask, updated);
+    }
     return sendJson(res, 200, { [config.itemKey]: updated });
   }
   if (method === 'DELETE') {
     const result = await config.remove(adapter, id);
+    if (config.itemKey === 'task' && claudeManager) {
+      claudeManager.handleTaskDeleted(id);
+    }
     return sendJson(res, 200, result);
   }
   return false;
+}
+
+async function handleResourceRequest(req, res, url, method, adapter, config, claudeManager) {
+  if (url.pathname === config.basePath) {
+    return handleCollectionRoute(req, res, url, method, adapter, config, claudeManager);
+  }
+  const match = url.pathname.match(config.pattern);
+  if (!match) return false;
+  const id = decodeURIComponent(match[1]);
+  return handleItemRoute(req, res, method, adapter, config, id, claudeManager);
 }
 
 function handleApiError(res, err) {
@@ -166,7 +192,7 @@ function handleApiError(res, err) {
   return sendJson(res, 500, { error: 'Internal server error.' });
 }
 
-export async function handleApiRequest(req, res, url, adapter) {
+export async function handleApiRequest(req, res, url, adapter, claudeManager = null) {
   const method = req.method ?? 'GET';
   const pathname = url.pathname;
 
@@ -188,8 +214,22 @@ export async function handleApiRequest(req, res, url, adapter) {
       return await handleGetTree(res, url, adapter);
     }
 
+    const claudeHandled = await handleClaudeRoute(req, res, url, adapter, claudeManager, {
+      sendJson,
+      readJsonBody,
+    });
+    if (claudeHandled !== false) return claudeHandled;
+
     for (const config of RESOURCE_CONFIGS) {
-      const handled = await handleResourceRequest(req, res, url, method, adapter, config);
+      const handled = await handleResourceRequest(
+        req,
+        res,
+        url,
+        method,
+        adapter,
+        config,
+        claudeManager
+      );
       if (handled !== false) return handled;
     }
 

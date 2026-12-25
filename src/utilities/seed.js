@@ -159,7 +159,7 @@ export function seedDatabase(db) {
           },
           {
             title: 'Support moving tasks between PBIs',
-            status: 'in_progress',
+            status: 'implementation',
             priority: 'medium',
             assignee: 'Jordan',
             team: 'Platform',

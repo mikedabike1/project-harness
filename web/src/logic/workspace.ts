@@ -1,4 +1,4 @@
-import type { Feature, TaskWithContext, WorkItemKind, AnyWorkItem } from '../types/domain';
+import type { AnyWorkItem, Feature, Task, TaskWithContext, WorkItemKind } from '../types/domain';
 
 export function firstSentence(text: string | null | undefined): string {
   const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -17,20 +17,7 @@ export function formatUrgencyLabel(priority: string): string {
 
 export function collectAllTasksWithContext(
   features: Feature[],
-  standaloneTasks: {
-    id: number | string;
-    key: string;
-    title: string;
-    description: string;
-    priority: Feature['priority'];
-    assignee: string;
-    team: string;
-    iteration: string;
-    sort_order: number;
-    pbi_id: number | string | null;
-    status: 'todo' | 'in_progress' | 'blocked' | 'done';
-    estimate_hours: number | null;
-  }[]
+  standaloneTasks: Task[]
 ): TaskWithContext[] {
   const result: TaskWithContext[] = [];
   for (const feature of features) {
