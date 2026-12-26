@@ -57,6 +57,9 @@ Open **http://127.0.0.1:3000** in your browser.
 | `HOST` | `127.0.0.1` | Host interface to bind |
 | `SOURCE_OF_TRUTH` | `local` | Active adapter: `local`, `jira`, or `gitlab` |
 | `DB_PATH` | `data/project-harness.db` | SQLite file path (when `SOURCE_OF_TRUTH=local`) |
+| `CLAUDE_BIN` | `claude` | Local Claude Code CLI binary invoked for Task Board sessions |
+| `CLAUDE_WORKDIR` | repo root | Working directory for spawned Claude Code PTY sessions |
+| `CLAUDE_ARGS` | `""` | Optional extra CLI flags appended when launching `claude` |
 
 ### Jira Adapter (`SOURCE_OF_TRUTH=jira`)
 
@@ -99,5 +102,6 @@ Open **http://127.0.0.1:3000** in your browser.
 - **Features**: `GET/POST /api/features`, `GET/PATCH/DELETE /api/features/:id`
 - **PBIs**: `GET/POST /api/pbis?feature_id=`, `GET/PATCH/DELETE /api/pbis/:id`
 - **Tasks**: `GET/POST /api/tasks?pbi_id=`, `GET/PATCH/DELETE /api/tasks/:id`
+- **Claude Code Sessions**: `GET /api/claude/sessions`, `GET /api/claude/events` (SSE), `GET /api/claude/sessions/:taskId`, `GET /api/claude/sessions/:taskId/stream` (SSE), `POST /api/claude/sessions/:taskId/{start,input,resize,stop}`
 
 Validation and unmatched remote reference errors (e.g. unknown Jira assignee, sprint, or transition; unknown GitLab assignee or milestone) fail loudly with HTTP `422` and include `{ error, details: { field, value, validOptions } }` so clients can surface valid choices directly.

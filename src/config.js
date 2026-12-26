@@ -48,7 +48,15 @@ export const GITLAB_CONFIG = {
 
 export const FEATURE_STATUSES = ['backlog', 'planned', 'in_progress', 'review', 'done'];
 export const PBI_STATUSES = ['backlog', 'planned', 'in_progress', 'review', 'done'];
-export const TASK_STATUSES = ['todo', 'in_progress', 'blocked', 'done'];
+export const TASK_STATUSES = [
+  'todo',
+  'in_planning',
+  'implementation',
+  'ready_for_review',
+  'blocked',
+  'done',
+];
+export const CLAUDE_TASK_STATUSES = ['in_planning', 'implementation', 'ready_for_review'];
 export const PRIORITIES = ['low', 'medium', 'high', 'critical'];
 
 export const STATUS_LABELS = {
@@ -56,7 +64,16 @@ export const STATUS_LABELS = {
   planned: 'Planned',
   todo: 'To Do',
   in_progress: 'In Progress',
+  in_planning: 'In Planning',
+  implementation: 'Implementation',
+  ready_for_review: 'Ready for Review',
   review: 'In Review',
   blocked: 'Blocked',
   done: 'Done',
+};
+
+export const CLAUDE_CONFIG = {
+  bin: process.env.CLAUDE_BIN ?? 'claude',
+  workdir: process.env.CLAUDE_WORKDIR ? path.resolve(process.env.CLAUDE_WORKDIR) : ROOT_DIR,
+  extraArgs: (process.env.CLAUDE_ARGS ?? '').split(/\s+/).filter(Boolean),
 };

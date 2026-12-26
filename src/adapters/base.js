@@ -6,7 +6,7 @@
  * - description (string)
  * - assignee    (string)
  * - status      (enum: feature/pbi -> backlog|planned|in_progress|review|done;
- *                      task        -> todo|in_progress|blocked|done)
+ *                      task        -> todo|in_planning|implementation|ready_for_review|blocked|done)
  * - team        (string)
  * - iteration   (string — sprint or iteration name)
  * - priority    (enum: low|medium|high|critical)

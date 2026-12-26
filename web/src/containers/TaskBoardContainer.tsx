@@ -1,28 +1,23 @@
-import { useMemo } from 'react';
-import { InlineFullEditor } from '../components/InlineFullEditor';
-import { InlineSummaryEditor } from '../components/InlineSummaryEditor';
+import { useMemo, useState } from 'react';
+import { ClaudeTerminalModal } from '../components/ClaudeTerminalModal';
 import { TaskBoardView } from '../components/TaskBoardView';
 import { buildDeleteWarning, collectAllTasksWithContext } from '../logic/workspace';
 import type {
   AnyStatus,
-  ExpandedTileState,
+  ClaudeSessionSummary,
   Feature,
   FieldOption,
   Task,
-  TaskWithContext,
+  TaskStatus,
   WorkItemKind,
 } from '../types/domain';
 
 interface TaskBoardContainerProps {
   features: Feature[];
   standaloneTasks: Task[];
-  expandedTile: ExpandedTileState | null;
+  sessionsByTaskId: Record<string, ClaudeSessionSummary>;
   fieldOptions: Record<string, FieldOption[]>;
   onOptionQuery: (field: 'assignee' | 'team' | 'iteration', query: string) => void;
-  onToggleExpand: (kind: WorkItemKind, id: number | string) => void;
-  onExpandToFull: (kind: WorkItemKind, id: number | string, draft?: string) => void;
-  onSummaryDraftChange: (draft: string) => void;
-  onCollapseTile: () => void;
   onSaveItem: (
     kind: WorkItemKind,
     id: number | string,
@@ -36,77 +31,81 @@ interface TaskBoardContainerProps {
     keyLabel?: string
   ) => Promise<void>;
   onDeleteItem: (kind: WorkItemKind, item: Task) => Promise<void>;
+  onStartSession: (
+    taskId: number | string,
+    options?: { forceFresh?: boolean; stage?: TaskStatus }
+  ) => Promise<ClaudeSessionSummary>;
+  onStopSession: (taskId: number | string) => Promise<ClaudeSessionSummary | null>;
 }
 
 export function TaskBoardContainer({
   features,
   standaloneTasks,
-  expandedTile,
+  sessionsByTaskId,
   fieldOptions,
   onOptionQuery,
-  onToggleExpand,
-  onExpandToFull,
-  onSummaryDraftChange,
-  onCollapseTile,
   onSaveItem,
   onStatusChange,
   onDeleteItem,
+  onStartSession,
+  onStopSession,
 }: TaskBoardContainerProps) {
+  const [modalState, setModalState] = useState<{
+    taskId: string;
+    initialTab: 'terminal' | 'details';
+  } | null>(null);
+
   const tasks = useMemo(
     () => collectAllTasksWithContext(features, standaloneTasks),
     [features, standaloneTasks]
   );
 
-  const isExpanded = (id: number | string) =>
-    expandedTile !== null && expandedTile.kind === 'task' && String(expandedTile.id) === String(id);
-
-  const renderExpanded = (task: TaskWithContext) => {
-    const stage = expandedTile?.stage ?? 'summary';
-    if (stage === 'summary') {
-      return (
-        <InlineSummaryEditor
-          originalDescription={task.description ?? ''}
-          draftDescription={expandedTile?.descriptionDraft}
-          isBoard
-          onDraftChange={onSummaryDraftChange}
-          onSaveDescription={async (description) => {
-            await onSaveItem('task', task.id, { description }, task.key);
-            onSummaryDraftChange(description);
-          }}
-          onExpandMore={(draft) => onExpandToFull('task', task.id, draft)}
-        />
-      );
-    }
-
-    return (
-      <InlineFullEditor
-        kind="task"
-        item={task}
-        initialDescription={expandedTile?.descriptionDraft}
-        features={features}
-        fieldOptions={fieldOptions}
-        isBoard
-        onOptionQuery={onOptionQuery}
-        onSave={async (payload) => {
-          await onSaveItem('task', task.id, payload, task.key);
-          onCollapseTile();
-        }}
-        onDelete={async () => {
-          if (!window.confirm(buildDeleteWarning('task', task))) return;
-          await onDeleteItem('task', task);
-        }}
-        onCancel={onCollapseTile}
-      />
-    );
-  };
+  const selectedTask = useMemo(
+    () =>
+      modalState
+        ? tasks.find((t) => String(t.id) === modalState.taskId) ?? null
+        : null,
+    [modalState, tasks]
+  );
 
   return (
-    <TaskBoardView
-      tasks={tasks}
-      isExpanded={isExpanded}
-      renderExpanded={renderExpanded}
-      onToggleExpand={(id) => onToggleExpand('task', id)}
-      onStatusChange={(task, status) => void onStatusChange('task', task.id, status, task.key)}
-    />
+    <>
+      <TaskBoardView
+        tasks={tasks}
+        sessionsByTaskId={sessionsByTaskId}
+        onSelectTask={(task, initialTab = 'terminal') =>
+          setModalState({ taskId: String(task.id), initialTab })
+        }
+        onStatusChange={(task, status) =>
+          void onStatusChange('task', task.id, status, task.key)
+        }
+      />
+
+      {selectedTask && modalState && (
+        <ClaudeTerminalModal
+          key={`${selectedTask.id}-${modalState.initialTab}`}
+          task={selectedTask}
+          session={sessionsByTaskId[String(selectedTask.id)]}
+          initialTab={modalState.initialTab}
+          features={features}
+          fieldOptions={fieldOptions}
+          onOptionQuery={onOptionQuery}
+          onStatusChange={(status) =>
+            void onStatusChange('task', selectedTask.id, status, selectedTask.key)
+          }
+          onSaveDetails={async (payload) => {
+            await onSaveItem('task', selectedTask.id, payload, selectedTask.key);
+          }}
+          onDeleteTask={async () => {
+            if (!window.confirm(buildDeleteWarning('task', selectedTask))) return;
+            await onDeleteItem('task', selectedTask);
+            setModalState(null);
+          }}
+          onStartSession={(opts) => onStartSession(selectedTask.id, opts)}
+          onStopSession={() => onStopSession(selectedTask.id)}
+          onClose={() => setModalState(null)}
+        />
+      )}
+    </>
   );
 }

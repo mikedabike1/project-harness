@@ -159,7 +159,7 @@ export function useWorkspace({ showToast }: UseWorkspaceOptions) {
     async (kind: WorkItemKind, id: number | string, status: AnyStatus, keyLabel?: string) => {
       try {
         await updateWorkItem(kind, id, { status });
-        showToast(`${keyLabel ?? kind} → ${status.replace('_', ' ')}`);
+        showToast(`${keyLabel ?? kind} → ${status.replaceAll('_', ' ')}`);
         await refreshTree();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Status update failed.', true);
