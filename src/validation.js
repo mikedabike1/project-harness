@@ -104,6 +104,15 @@ function applySharedFields(body, data, { maxLength = 120 } = {}) {
 
   const iteration = asTrimmedString(body.iteration, 'iteration', { maxLength });
   if (iteration !== undefined) data.iteration = iteration;
+
+  const transitionId = asTrimmedString(body.transition_id, 'transition_id', { maxLength: 64 });
+  if (transitionId !== undefined) data.transition_id = transitionId;
+
+  const rankBefore = asTrimmedString(body.rank_before, 'rank_before', { maxLength: 64 });
+  if (rankBefore !== undefined) data.rank_before = rankBefore;
+
+  const rankAfter = asTrimmedString(body.rank_after, 'rank_after', { maxLength: 64 });
+  if (rankAfter !== undefined) data.rank_after = rankAfter;
 }
 
 export function validateFeatureInput(body, { partial = false } = {}) {

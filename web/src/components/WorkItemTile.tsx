@@ -115,7 +115,25 @@ export function WorkItemTile({
             )}
             <div className="tile-main">
               <div className="tile-title-row">
-                <span className={`key-badge key-${kind}`}>{item.key}</span>
+                <span className={`key-badge key-${kind}`} title={item.issue_type || undefined}>
+                  {item.key}
+                </span>
+                {item.issue_type &&
+                  !['epic', 'story', 'sub-task', 'feature', 'pbi', 'task'].includes(
+                    item.issue_type.toLowerCase()
+                  ) && <span className="meta-pill">{item.issue_type}</span>}
+                {item.external_url && (
+                  <a
+                    className="external-link-badge"
+                    href={item.external_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Open in source system"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    ↗
+                  </a>
+                )}
                 <span className={titleClass}>{item.title}</span>
               </div>
             </div>

@@ -229,8 +229,14 @@ export function useWorkspace({ showToast }: UseWorkspaceOptions) {
 
       if (changed.length > 0) {
         try {
+          const rankPatch = dropAfter ? { rank_after: targetId } : { rank_before: targetId };
           await Promise.all(
-            changed.map((entry) => updateWorkItem(kind, entry.id, { sort_order: entry.sort_order }))
+            changed.map((entry) =>
+              updateWorkItem(kind, entry.id, {
+                sort_order: entry.sort_order,
+                ...(String(entry.id) === String(draggedId) ? rankPatch : {}),
+              })
+            )
           );
           showToast('Reordered items.');
         } catch (err) {

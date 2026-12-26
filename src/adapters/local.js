@@ -10,8 +10,12 @@ import { getWorkspaceTree, nowIso, openDatabase } from '../db.js';
 import { ValidationError, parseId } from '../validation.js';
 import { SourceOfTruthAdapter } from './base.js';
 
+const TRANSIENT_UPDATE_FIELDS = new Set(['transition_id', 'rank_before', 'rank_after']);
+
 function buildUpdate(table, id, data) {
-  const keys = Object.keys(data).filter((k) => data[k] !== undefined);
+  const keys = Object.keys(data).filter(
+    (k) => data[k] !== undefined && !TRANSIENT_UPDATE_FIELDS.has(k)
+  );
   if (keys.length === 0) {
     throw new ValidationError('No valid fields provided to update.');
   }

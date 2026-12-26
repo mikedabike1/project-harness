@@ -39,8 +39,14 @@ export async function fetchWorkspaceTree(filters: FilterState): Promise<TreeResp
   return apiRequest<TreeResponse>(`/api/tree${query ? `?${query}` : ''}`);
 }
 
-export async function fetchFieldOptions(field: string, query = ''): Promise<FieldOption[]> {
+export async function fetchFieldOptions(
+  field: string,
+  query = '',
+  { kind, id }: { kind?: WorkItemKind | string; id?: number | string } = {}
+): Promise<FieldOption[]> {
   const params = new URLSearchParams({ field, q: query });
+  if (kind) params.set('kind', String(kind));
+  if (id !== undefined && id !== null && id !== '') params.set('id', String(id));
   const data = await apiRequest<{ options?: FieldOption[] }>(`/api/options?${params.toString()}`);
   return data.options ?? [];
 }
