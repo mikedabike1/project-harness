@@ -1,7 +1,9 @@
 import type {
   ApiError,
+  CommentItem,
   FieldOption,
   FilterState,
+  IssueLinkItem,
   TreeResponse,
   WorkItemKind,
 } from '../types/domain';
@@ -38,6 +40,9 @@ export async function fetchWorkspaceTree(
   if (filters.status) params.set('status', filters.status);
   if (filters.priority) params.set('priority', filters.priority);
   if (filters.iteration) params.set('iteration', filters.iteration);
+  if (filters.assignee) params.set('assignee', filters.assignee);
+  if (filters.team) params.set('team', filters.team);
+  if (filters.label) params.set('label', filters.label);
   if (refresh) params.set('refresh', '1');
   const query = params.toString();
   return apiRequest<TreeResponse>(`/api/tree${query ? `?${query}` : ''}`);
@@ -75,4 +80,54 @@ export async function updateWorkItem(
 
 export async function deleteWorkItem(kind: WorkItemKind, id: number | string) {
   return apiRequest(endpointFor(kind, id), { method: 'DELETE' });
+}
+
+export async function fetchComments(
+  kind: WorkItemKind,
+  id: number | string
+): Promise<CommentItem[]> {
+  const data = await apiRequest<{ comments?: CommentItem[] }>(`${endpointFor(kind, id)}/comments`);
+  return data.comments ?? [];
+}
+
+export async function addComment(
+  kind: WorkItemKind,
+  id: number | string,
+  body: string
+): Promise<CommentItem> {
+  const data = await apiRequest<{ comment: CommentItem }>(`${endpointFor(kind, id)}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({ body }),
+  });
+  return data.comment;
+}
+
+export async function fetchIssueLinks(
+  kind: WorkItemKind,
+  id: number | string
+): Promise<IssueLinkItem[]> {
+  const data = await apiRequest<{ links?: IssueLinkItem[] }>(`${endpointFor(kind, id)}/links`);
+  return data.links ?? [];
+}
+
+export async function addIssueLink(
+  kind: WorkItemKind,
+  id: number | string,
+  payload: { targetKey: string; type: string }
+): Promise<IssueLinkItem> {
+  const data = await apiRequest<{ link: IssueLinkItem }>(`${endpointFor(kind, id)}/links`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.link;
+}
+
+export async function removeIssueLink(
+  kind: WorkItemKind,
+  id: number | string,
+  linkId: string
+): Promise<void> {
+  await apiRequest(`${endpointFor(kind, id)}/links/${encodeURIComponent(linkId)}`, {
+    method: 'DELETE',
+  });
 }

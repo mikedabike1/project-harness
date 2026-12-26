@@ -642,6 +642,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     if (data.title !== undefined) fields.summary = data.title;
     if (data.description !== undefined) fields.description = textToAdf(data.description);
     if (data.priority !== undefined) fields.priority = { name: priorityToJiraName(data.priority) };
+    if (data.labels !== undefined) fields.labels = Array.isArray(data.labels) ? data.labels : [];
 
     await this.applyJiraRelations(fields, data);
     this.applyKindSpecificFields(fields, data, kind);
@@ -729,6 +730,9 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       'created',
       'updated',
       'timeoriginalestimate',
+      'labels',
+      'components',
+      'issuelinks',
       this.config.teamField,
       this.config.sprintField,
       this.config.storyPointsField,
@@ -910,5 +914,91 @@ export class JiraAdapter extends SourceOfTruthAdapter {
   async deleteTask(id) {
     await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}`, { method: 'DELETE' });
     return { deleted: true, id };
+  }
+
+  async listComments(_kind, id) {
+    const res = await this.request(
+      `/rest/api/3/issue/${encodeURIComponent(id)}/comment?orderBy=created`
+    );
+    const comments = res?.comments ?? [];
+    return comments.map((c) => ({
+      id: String(c.id),
+      item_id: String(id),
+      author: extractAssignee(c.author) || 'Unknown',
+      body: adfToText(c.body),
+      created_at: c.created ?? new Date().toISOString(),
+    }));
+  }
+
+  async addComment(_kind, id, body) {
+    const text = String(body ?? '').trim();
+    if (!text) {
+      throw new ValidationError('Comment body cannot be empty.');
+    }
+    const created = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}/comment`, {
+      method: 'POST',
+      body: { body: textToAdf(text) },
+    });
+    return {
+      id: String(created.id),
+      item_id: String(id),
+      author: extractAssignee(created.author) || 'You',
+      body: adfToText(created.body ?? text),
+      created_at: created.created ?? new Date().toISOString(),
+    };
+  }
+
+  async listIssueLinks(_kind, id) {
+    const issue = await this.request(
+      `/rest/api/3/issue/${encodeURIComponent(id)}?fields=issuelinks`
+    );
+    const links = issue?.fields?.issuelinks ?? [];
+    return links
+      .map((l) => {
+        if (l.outwardIssue) {
+          return {
+            id: String(l.id),
+            type: l.type?.outward ?? l.type?.name ?? 'Relates',
+            direction: 'outward',
+            targetKey: l.outwardIssue.key,
+            targetTitle: l.outwardIssue.fields?.summary ?? '',
+          };
+        }
+        if (l.inwardIssue) {
+          return {
+            id: String(l.id),
+            type: l.type?.inward ?? l.type?.name ?? 'Relates',
+            direction: 'inward',
+            targetKey: l.inwardIssue.key,
+            targetTitle: l.inwardIssue.fields?.summary ?? '',
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+
+  async addIssueLink(_kind, id, data = {}) {
+    const targetKey = String(data.targetKey ?? '').trim();
+    const linkType = String(data.type ?? 'Relates').trim() || 'Relates';
+    if (!targetKey) {
+      throw new ValidationError('targetKey is required.');
+    }
+    await this.request('/rest/api/3/issueLink', {
+      method: 'POST',
+      body: {
+        type: { name: linkType },
+        outwardIssue: { key: String(id) },
+        inwardIssue: { key: targetKey },
+      },
+    });
+    return { type: linkType, direction: 'outward', targetKey };
+  }
+
+  async removeIssueLink(_kind, _id, linkId) {
+    await this.request(`/rest/api/3/issueLink/${encodeURIComponent(linkId)}`, {
+      method: 'DELETE',
+    });
+    return { deleted: true, id: String(linkId) };
   }
 }

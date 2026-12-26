@@ -143,6 +143,17 @@ export function WorkItemFields({
           {renderAutocompleteInput('assignee', 'Assignee')}
           {renderAutocompleteInput('team', 'Team')}
           {renderAutocompleteInput('iteration', 'Iteration / Sprint')}
+          <div className="field">
+            <label htmlFor={idFor('labels')}>Labels</label>
+            <input
+              id={idFor('labels')}
+              name="labels"
+              type="text"
+              value={values.labels ?? ''}
+              onChange={(e) => onChange('labels', e.target.value)}
+              placeholder="e.g. backend, urgent"
+            />
+          </div>
         </>
       ) : (
         <>
@@ -183,6 +194,17 @@ export function WorkItemFields({
             {renderAutocompleteInput('team', 'Team')}
           </div>
           {renderAutocompleteInput('iteration', 'Iteration / Sprint')}
+          <div className="field">
+            <label htmlFor={idFor('labels')}>Labels</label>
+            <input
+              id={idFor('labels')}
+              name="labels"
+              type="text"
+              value={values.labels ?? ''}
+              onChange={(e) => onChange('labels', e.target.value)}
+              placeholder="e.g. backend, urgent"
+            />
+          </div>
         </>
       )}
 

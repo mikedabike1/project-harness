@@ -102,6 +102,26 @@ export class SourceOfTruthAdapter {
     throw new Error(`${this.constructor.name} must implement deleteTask()`);
   }
 
+  async listComments(_kind, _id) {
+    return [];
+  }
+
+  async addComment(_kind, _id, _body) {
+    throw new Error(`${this.constructor.name} does not support adding comments.`);
+  }
+
+  async listIssueLinks(_kind, _id) {
+    return [];
+  }
+
+  async addIssueLink(_kind, _id, _data) {
+    throw new Error(`${this.constructor.name} does not support creating issue links.`);
+  }
+
+  async removeIssueLink(_kind, _id, _linkId) {
+    throw new Error(`${this.constructor.name} does not support deleting issue links.`);
+  }
+
   async close() {
     // Optional cleanup hook
   }

@@ -1639,3 +1639,92 @@ body {
   gap: 8px;
 }
 
+.collab-panel {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.collab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collab-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.collab-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collab-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.collab-link-key {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.collab-comment {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.collab-comment-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.collab-comment-body {
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.collab-muted {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.collab-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.collab-inline-form input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12.5px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+

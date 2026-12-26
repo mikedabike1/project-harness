@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { fetchFieldOptions } from '../api/client';
 import { normalizeWorkItemPayload } from '../logic/workspace';
 import type { AnyWorkItem, ApiError, Feature, FieldOption, WorkItemKind } from '../types/domain';
+import { CollaborationPanel } from './CollaborationPanel';
 import { WorkItemFields } from './WorkItemFields';
 
 interface InlineFullEditorProps {
@@ -26,6 +27,7 @@ function itemToFormValues(item: AnyWorkItem, descriptionOverride?: string): Reco
     assignee: item.assignee ?? '',
     team: item.team ?? '',
     iteration: item.iteration ?? '',
+    labels: Array.isArray(item.labels) ? item.labels.join(', ') : '',
   };
   if ('target_date' in item) {
     base.target_date = item.target_date ?? '';
@@ -191,6 +193,8 @@ export function InlineFullEditor({
           </div>
         </div>
       </form>
+
+      <CollaborationPanel kind={kind} itemId={item.id} />
     </div>
   );
 }

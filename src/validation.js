@@ -113,6 +113,25 @@ function applySharedFields(body, data, { maxLength = 120 } = {}) {
 
   const rankAfter = asTrimmedString(body.rank_after, 'rank_after', { maxLength: 64 });
   if (rankAfter !== undefined) data.rank_after = rankAfter;
+
+  if (body.labels !== undefined) {
+    if (Array.isArray(body.labels)) {
+      data.labels = body.labels
+        .map((l) => String(l ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 50);
+    } else if (typeof body.labels === 'string') {
+      data.labels = body.labels
+        .split(',')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 50);
+    } else if (body.labels === null) {
+      data.labels = [];
+    } else {
+      throw new ValidationError('labels must be an array of strings or comma-separated string.');
+    }
+  }
 }
 
 export function validateFeatureInput(body, { partial = false } = {}) {

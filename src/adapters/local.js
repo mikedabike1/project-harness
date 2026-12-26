@@ -6,11 +6,23 @@ import {
   STATUS_LABELS,
   TASK_STATUSES,
 } from '../config.js';
-import { getWorkspaceTree, nowIso, openDatabase } from '../db.js';
+import { getWorkspaceTree, nowIso, openDatabase, parseLabels } from '../db.js';
 import { ValidationError, parseId } from '../validation.js';
 import { SourceOfTruthAdapter } from './base.js';
 
 const TRANSIENT_UPDATE_FIELDS = new Set(['transition_id', 'rank_before', 'rank_after']);
+
+function serializeValue(key, val) {
+  if (key === 'labels' && Array.isArray(val)) {
+    return JSON.stringify(val);
+  }
+  return val;
+}
+
+function hydrateRow(row) {
+  if (!row) return row;
+  return { ...row, labels: parseLabels(row.labels) };
+}
 
 function buildUpdate(table, id, data) {
   const keys = Object.keys(data).filter(
@@ -20,7 +32,7 @@ function buildUpdate(table, id, data) {
     throw new ValidationError('No valid fields provided to update.');
   }
   const sets = keys.map((k) => `${k} = ?`);
-  const values = keys.map((k) => data[k]);
+  const values = keys.map((k) => serializeValue(k, data[k]));
   sets.push('updated_at = ?');
   values.push(nowIso());
   values.push(id);
@@ -171,7 +183,7 @@ export class LocalSqliteAdapter extends SourceOfTruthAdapter {
     this.assertExists('features', id, 'Feature');
     const { sql, values } = buildUpdate('features', id, data);
     this.db.prepare(sql).run(...values);
-    return this.db.prepare('SELECT * FROM features WHERE id = ?').get(id);
+    return hydrateRow(this.db.prepare('SELECT * FROM features WHERE id = ?').get(id));
   }
 
   async deleteFeature(rawId) {
@@ -331,7 +343,7 @@ export class LocalSqliteAdapter extends SourceOfTruthAdapter {
     }
     const { sql, values } = buildUpdate('tasks', id, next);
     this.db.prepare(sql).run(...values);
-    return this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    return hydrateRow(this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
   }
 
   async deleteTask(rawId) {
@@ -339,6 +351,76 @@ export class LocalSqliteAdapter extends SourceOfTruthAdapter {
     const info = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
     if (info.changes === 0) throw new ValidationError('Task not found.', 404);
     return { deleted: true, id };
+  }
+
+  // ---------------- COMMENTS ----------------
+  async listComments(kind, rawId) {
+    return this.db
+      .prepare(
+        'SELECT id, item_kind, item_id, author, body, created_at FROM comments WHERE item_kind = ? AND item_id = ? ORDER BY id ASC'
+      )
+      .all(String(kind), String(rawId));
+  }
+
+  async addComment(kind, rawId, body) {
+    const text = String(body ?? '').trim();
+    if (!text) {
+      throw new ValidationError('Comment body cannot be empty.');
+    }
+    const createdAt = nowIso();
+    const info = this.db
+      .prepare(
+        'INSERT INTO comments (item_kind, item_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(String(kind), String(rawId), 'Local User', text, createdAt);
+    return this.db
+      .prepare('SELECT id, item_kind, item_id, author, body, created_at FROM comments WHERE id = ?')
+      .get(Number(info.lastInsertRowid));
+  }
+
+  // ---------------- ISSUE LINKS ----------------
+  async listIssueLinks(_kind, rawId) {
+    const key = String(rawId);
+    const rows = this.db
+      .prepare(
+        'SELECT id, source_key, target_key, link_type, created_at FROM issue_links WHERE source_key = ? OR target_key = ? ORDER BY id ASC'
+      )
+      .all(key, key);
+    return rows.map((row) => ({
+      id: String(row.id),
+      type: row.link_type,
+      direction: row.source_key === key ? 'outward' : 'inward',
+      targetKey: row.source_key === key ? row.target_key : row.source_key,
+      created_at: row.created_at,
+    }));
+  }
+
+  async addIssueLink(_kind, rawId, data = {}) {
+    const targetKey = String(data.targetKey ?? '').trim();
+    const linkType = String(data.type ?? 'Relates').trim() || 'Relates';
+    if (!targetKey) {
+      throw new ValidationError('targetKey is required.');
+    }
+    const createdAt = nowIso();
+    const info = this.db
+      .prepare(
+        'INSERT INTO issue_links (source_key, target_key, link_type, created_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(String(rawId), targetKey, linkType, createdAt);
+    return {
+      id: String(info.lastInsertRowid),
+      type: linkType,
+      direction: 'outward',
+      targetKey,
+      created_at: createdAt,
+    };
+  }
+
+  async removeIssueLink(_kind, _rawId, linkId) {
+    const id = parseId(linkId, 'link ID');
+    const info = this.db.prepare('DELETE FROM issue_links WHERE id = ?').run(id);
+    if (info.changes === 0) throw new ValidationError('Issue link not found.', 404);
+    return { deleted: true, id: String(id) };
   }
 
   async close() {

@@ -11,9 +11,20 @@ import { HierarchyContainer } from './HierarchyContainer';
 import { TaskBoardContainer } from './TaskBoardContainer';
 
 export function AppContainer() {
-  const [view, setView] = useState<ViewMode>('hierarchy');
+  const [view, setView] = useState<ViewMode>(() => {
+    const param = new URLSearchParams(window.location.search).get('view');
+    return param === 'board' ? 'board' : 'hierarchy';
+  });
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (view === 'board') params.set('view', 'board');
+    else params.delete('view');
+    const qs = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  }, [view]);
 
   const { toasts, showToast } = useToasts();
   const { options: fieldOptions, loadOption } = useFieldOptions();
