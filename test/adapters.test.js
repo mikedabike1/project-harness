@@ -416,4 +416,126 @@ describe('Source of Truth Adapters', () => {
       (err) => err.statusCode === 400
     );
   });
+
+  it('JiraAdapter paginates /search/jql and board sprints, preserves ADF structure, handles standalone Tasks, and supports transition_id + rank', async () => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? 'GET', body });
+
+      if (url.includes('/rest/api/3/search/jql')) {
+        if (!body?.nextPageToken) {
+          return jsonResponse({
+            issues: [
+              {
+                key: 'PH-10',
+                fields: {
+                  summary: 'Rich Epic',
+                  issuetype: { name: 'Epic' },
+                  status: { name: 'Backlog', statusCategory: { key: 'new' } },
+                  priority: { name: 'Medium' },
+                  description: {
+                    type: 'doc',
+                    version: 1,
+                    content: [
+                      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Overview' }] },
+                      {
+                        type: 'bulletList',
+                        content: [
+                          { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item one' }] }] },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+            nextPageToken: 'page-2',
+            isLast: false,
+          });
+        }
+        return jsonResponse({
+          issues: [
+            {
+              key: 'PH-11',
+              fields: {
+                summary: 'Second page task',
+                issuetype: { name: 'Bug' },
+                status: { name: 'To Do', statusCategory: { key: 'new' } },
+                priority: { name: 'High' },
+              },
+            },
+          ],
+          isLast: true,
+        });
+      }
+
+      if (url.includes('/rest/agile/1.0/board/7/sprint?startAt=0')) {
+        return jsonResponse({
+          values: Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `Sprint ${i + 1}`, state: 'closed' })),
+          isLast: false,
+        });
+      }
+      if (url.includes('/rest/agile/1.0/board/7/sprint?startAt=50')) {
+        return jsonResponse({
+          values: [{ id: 51, name: 'Sprint 51', state: 'active' }],
+          isLast: true,
+        });
+      }
+      if (url.endsWith('/rest/api/3/issue') && init.method === 'POST') {
+        return jsonResponse({ key: 'PH-12' }, 201);
+      }
+      if (url.endsWith('/rest/api/3/issue/PH-12')) {
+        return jsonResponse({
+          key: 'PH-12',
+          fields: {
+            summary: 'Standalone',
+            issuetype: { name: 'Task' },
+            status: { name: 'To Do', statusCategory: { key: 'new' } },
+            priority: { name: 'Medium' },
+          },
+        });
+      }
+      if (url.includes('/rest/api/3/issue/PH-12/transitions') && init.method === 'POST') {
+        return jsonResponse(null, 204);
+      }
+      if (url.endsWith('/rest/agile/1.0/issue/rank') && init.method === 'PUT') {
+        return jsonResponse(null, 204);
+      }
+      return jsonResponse({ error: `Unexpected URL: ${url}` }, 500);
+    };
+
+    const adapter = new JiraAdapter({
+      config: {
+        baseUrl: 'https://example.atlassian.net',
+        email: 'a@b.com',
+        apiToken: 'tok',
+        projectKey: 'PH',
+        boardId: '7',
+        acceptanceCriteriaField: 'customfield_10099',
+      },
+      fetchImpl,
+    });
+
+    const tree = await adapter.getTree();
+    assert.equal(tree.features.length, 1);
+    assert.match(tree.features[0].description, /## Overview/);
+    assert.match(tree.features[0].description, /- Item one/);
+    assert.equal(tree.standaloneTasks.length, 1);
+    assert.equal(tree.standaloneTasks[0].issue_type, 'Bug');
+    assert.equal(tree.standaloneTasks[0].sort_order, 1);
+
+    const sprints = await adapter.fetchBoardSprints();
+    assert.equal(sprints.length, 51);
+
+    await adapter.createTask({ title: 'Standalone', pbi_id: null, status: 'todo', priority: 'medium' });
+    const createCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/api/3/issue'));
+    assert.equal(createCall.body.fields.issuetype.name, 'Task');
+
+    await adapter.updateTask('PH-12', { transition_id: '99', rank_before: 'PH-11' });
+    const transCall = calls.find((c) => c.url.includes('/PH-12/transitions'));
+    assert.equal(transCall.body.transition.id, '99');
+    const rankCall = calls.find((c) => c.url.endsWith('/rest/agile/1.0/issue/rank'));
+    assert.deepEqual(rankCall.body, { issues: ['PH-12'], rankBeforeIssue: 'PH-11' });
+  });
 });

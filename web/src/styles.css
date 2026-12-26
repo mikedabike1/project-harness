@@ -1613,3 +1613,29 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+.external-link-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.external-link-badge:hover {
+  background: var(--primary-soft);
+  border-color: var(--border);
+}
+
+.inline-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+

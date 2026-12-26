@@ -8,6 +8,7 @@ interface WorkItemFieldsProps {
   values: Record<string, string>;
   features: Feature[];
   fieldOptions: Record<string, FieldOption[]>;
+  liveStatusOptions?: FieldOption[];
   prefix: string;
   inlineLayout?: boolean;
   onChange: (name: string, value: string) => void;
@@ -19,6 +20,7 @@ export function WorkItemFields({
   values,
   features,
   fieldOptions,
+  liveStatusOptions,
   prefix,
   inlineLayout = false,
   onChange,
@@ -30,7 +32,19 @@ export function WorkItemFields({
     maxViewportFraction: 0.75,
   });
 
-  const statuses = statusOptionsForKind(kind);
+  const staticStatuses = statusOptionsForKind(kind);
+  const hasLiveTransitions = Array.isArray(liveStatusOptions) && liveStatusOptions.length > 0;
+  const statuses: Array<{ value: string; label: string }> = hasLiveTransitions
+    ? [
+        ...(staticStatuses.find((s) => s.value === values.status)
+          ? [{ value: values.status, label: `${staticStatuses.find((s) => s.value === values.status)!.label} (current)` }]
+          : []),
+        ...liveStatusOptions.map((opt) => ({
+          value: `transition:${opt.id ?? opt.value}`,
+          label: opt.meta ? `${opt.label} → ${opt.value}` : opt.label,
+        })),
+      ]
+    : staticStatuses;
   const idFor = (name: string) => `${prefix}-${name}`;
   const optPrefix = `${prefix}-opt`;
   const fullClass = inlineLayout ? 'field field-full' : 'field';

@@ -9,27 +9,168 @@ import {
   unsupportedOptionsFieldError,
 } from './options.js';
 
-function adfToText(node) {
+function adfToText(node, listDepth = 0) {
   if (!node) return '';
   if (typeof node === 'string') return node;
-  if (node.type === 'text') return node.text ?? '';
-  if (Array.isArray(node.content)) {
-    const joined = node.content.map(adfToText).join(node.type === 'doc' ? '\n' : '');
-    return joined.trim();
+
+  if (node.type === 'text') {
+    const raw = node.text ?? '';
+    const linkMark = Array.isArray(node.marks)
+      ? node.marks.find((m) => m?.type === 'link' && m?.attrs?.href)
+      : null;
+    if (linkMark && linkMark.attrs.href !== raw) {
+      return `${raw} (${linkMark.attrs.href})`;
+    }
+    return raw;
   }
-  return '';
+
+  if (node.type === 'hardBreak') return '\n';
+  if (node.type === 'mention') return node.attrs?.text ?? `@${node.attrs?.id ?? 'user'}`;
+  if (node.type === 'inlineCard') return node.attrs?.url ?? '';
+
+  const children = Array.isArray(node.content) ? node.content : [];
+
+  if (node.type === 'heading') {
+    const level = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 6);
+    return `${'#'.repeat(level)} ${children.map((c) => adfToText(c, listDepth)).join('')}`;
+  }
+
+  if (node.type === 'codeBlock') {
+    const lang = node.attrs?.language ?? '';
+    const code = children.map((c) => adfToText(c, listDepth)).join('');
+    return `\`\`\`${lang}\n${code}\n\`\`\``;
+  }
+
+  if (node.type === 'blockquote') {
+    const inner = children.map((c) => adfToText(c, listDepth)).filter(Boolean).join('\n');
+    return inner
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+  }
+
+  if (node.type === 'bulletList') {
+    const indent = '  '.repeat(listDepth);
+    return children
+      .map((item) => {
+        const inner = Array.isArray(item.content)
+          ? item.content.map((c) => adfToText(c, listDepth + 1)).filter(Boolean).join('\n')
+          : '';
+        return `${indent}- ${inner}`;
+      })
+      .join('\n');
+  }
+
+  if (node.type === 'orderedList') {
+    const indent = '  '.repeat(listDepth);
+    return children
+      .map((item, idx) => {
+        const inner = Array.isArray(item.content)
+          ? item.content.map((c) => adfToText(c, listDepth + 1)).filter(Boolean).join('\n')
+          : '';
+        return `${indent}${idx + 1}. ${inner}`;
+      })
+      .join('\n');
+  }
+
+  if (node.type === 'doc') {
+    return children
+      .map((c) => adfToText(c, listDepth))
+      .join('\n\n')
+      .trim();
+  }
+
+  return children.map((c) => adfToText(c, listDepth)).join('');
+}
+
+function paragraphNode(text) {
+  return {
+    type: 'paragraph',
+    content: text ? [{ type: 'text', text }] : [],
+  };
 }
 
 function textToAdf(text) {
   const value = String(text ?? '');
   const lines = value.split('\n');
+  const content = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code block
+    const fenceMatch = line.match(/^```([\w-]*)\s*$/);
+    if (fenceMatch) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      content.push({
+        type: 'codeBlock',
+        attrs: fenceMatch[1] ? { language: fenceMatch[1] } : {},
+        content: [{ type: 'text', text: codeLines.join('\n') }],
+      });
+      continue;
+    }
+
+    // Heading
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      content.push({
+        type: 'heading',
+        attrs: { level: headingMatch[1].length },
+        content: [{ type: 'text', text: headingMatch[2] }],
+      });
+      i += 1;
+      continue;
+    }
+
+    // Bullet list
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push({
+          type: 'listItem',
+          content: [paragraphNode(lines[i].replace(/^\s*[-*]\s+/, ''))],
+        });
+        i += 1;
+      }
+      content.push({ type: 'bulletList', content: items });
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push({
+          type: 'listItem',
+          content: [paragraphNode(lines[i].replace(/^\s*\d+\.\s+/, ''))],
+        });
+        i += 1;
+      }
+      content.push({ type: 'orderedList', content: items });
+      continue;
+    }
+
+    // Blank line separator between blocks
+    if (line === '') {
+      i += 1;
+      continue;
+    }
+
+    content.push(paragraphNode(line));
+    i += 1;
+  }
+
   return {
     type: 'doc',
     version: 1,
-    content: lines.map((line) => ({
-      type: 'paragraph',
-      content: line ? [{ type: 'text', text: line }] : [],
-    })),
+    content: content.length > 0 ? content : [paragraphNode('')],
   };
 }
 
@@ -190,11 +331,12 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     return 'task';
   }
 
-  mapIssue(issue, kind) {
+  mapIssue(issue, kind, sortIndex = 0) {
     const f = issue.fields ?? {};
     const common = {
       id: issue.key,
       key: issue.key,
+      issue_type: f.issuetype?.name ?? '',
       title: f.summary ?? '',
       description: adfToText(f.description),
       status: normalizeStatusFromJira(f.status, kind),
@@ -202,7 +344,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       assignee: extractAssignee(f.assignee),
       team: extractTeam(f[this.config.teamField]),
       iteration: extractIteration(f[this.config.sprintField]),
-      sort_order: 0,
+      sort_order: sortIndex,
       created_at: f.created ?? new Date().toISOString(),
       updated_at: f.updated ?? new Date().toISOString(),
       external_url: `${this.config.baseUrl}/browse/${issue.key}`,
@@ -212,10 +354,13 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       return { ...common, target_date: f.duedate ?? null };
     }
     if (kind === 'pbi') {
+      const rawAc = this.config.acceptanceCriteriaField
+        ? f[this.config.acceptanceCriteriaField]
+        : '';
       return {
         ...common,
         feature_id: f.parent?.key ?? '',
-        acceptance_criteria: '',
+        acceptance_criteria: adfToText(rawAc),
         story_points:
           f[this.config.storyPointsField] !== undefined && f[this.config.storyPointsField] !== null
             ? Number(f[this.config.storyPointsField])
@@ -267,8 +412,21 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       boardId = boards?.values?.[0]?.id;
     }
     if (!boardId) return [];
-    const sprints = await this.request(`/rest/agile/1.0/board/${boardId}/sprint?maxResults=50`);
-    return sprints?.values ?? [];
+
+    const pageSize = 50;
+    let startAt = 0;
+    const allSprints = [];
+    while (true) {
+      const page = await this.request(
+        `/rest/agile/1.0/board/${boardId}/sprint?startAt=${startAt}&maxResults=${pageSize}`
+      );
+      const values = page?.values ?? [];
+      allSprints.push(...values);
+      if (page?.isLast === true || values.length < pageSize) break;
+      startAt += values.length;
+      if (allSprints.length >= 1000) break;
+    }
+    return allSprints;
   }
 
   async resolveSprintId(iterationName) {
@@ -360,7 +518,10 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     return handler();
   }
 
-  resolveIssueTypeName(kind) {
+  resolveIssueTypeName(kind, data = {}) {
+    if (kind === 'task' && !data.pbi_id) {
+      return this.config.standaloneTaskIssueType ?? 'Task';
+    }
     const typeMap = {
       feature: this.config.featureIssueType,
       pbi: this.config.pbiIssueType,
@@ -395,6 +556,11 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       if (data.story_points !== undefined && this.config.storyPointsField) {
         fields[this.config.storyPointsField] = data.story_points;
       }
+      if (data.acceptance_criteria !== undefined && this.config.acceptanceCriteriaField) {
+        fields[this.config.acceptanceCriteriaField] = data.acceptance_criteria
+          ? textToAdf(data.acceptance_criteria)
+          : null;
+      }
       return;
     }
     if (kind === 'task') {
@@ -413,7 +579,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     const fields = {};
     if (isCreate) {
       fields.project = { key: this.config.projectKey };
-      fields.issuetype = { name: this.resolveIssueTypeName(kind) };
+      fields.issuetype = { name: this.resolveIssueTypeName(kind, data) };
     }
     if (data.title !== undefined) fields.summary = data.title;
     if (data.description !== undefined) fields.description = textToAdf(data.description);
@@ -424,10 +590,25 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     return fields;
   }
 
-  async applyStatusTransition(issueKey, targetStatus) {
+  async applyStatusTransition(issueKey, targetStatus, transitionId = null) {
+    if (transitionId) {
+      await this.request(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, {
+        method: 'POST',
+        body: { transition: { id: String(transitionId) } },
+      });
+      return;
+    }
     const res = await this.request(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`);
     const transitions = res?.transitions ?? [];
-    const match = transitions.find((t) => matchesTransition(targetStatus, t));
+    const targetLower = String(targetStatus ?? '').trim().toLowerCase();
+    const match =
+      transitions.find(
+        (t) =>
+          String(t.id) === String(targetStatus) ||
+          (t.name ?? '').toLowerCase() === targetLower ||
+          (t.to?.name ?? '').toLowerCase() === targetLower
+      ) ?? transitions.find((t) => matchesTransition(targetStatus, t));
+
     if (!match) {
       const validOptions = transitions.map((t) => t.to?.name ?? t.name).filter(Boolean);
       throw new ValidationError(
@@ -442,6 +623,29 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       method: 'POST',
       body: { transition: { id: match.id } },
     });
+  }
+
+  async rankIssue(issueKey, { rankBefore = null, rankAfter = null } = {}) {
+    if (!rankBefore && !rankAfter) return;
+    const body = { issues: [String(issueKey)] };
+    if (rankBefore) body.rankBeforeIssue = String(rankBefore);
+    else if (rankAfter) body.rankAfterIssue = String(rankAfter);
+    await this.request('/rest/agile/1.0/issue/rank', {
+      method: 'PUT',
+      body,
+    });
+  }
+
+  async applyPostUpdateActions(issueKey, data) {
+    if (data.transition_id || data.status) {
+      await this.applyStatusTransition(issueKey, data.status, data.transition_id ?? null);
+    }
+    if (data.rank_before || data.rank_after) {
+      await this.rankIssue(issueKey, {
+        rankBefore: data.rank_before ?? null,
+        rankAfter: data.rank_after ?? null,
+      });
+    }
   }
 
   async fetchProjectIssues() {
@@ -461,14 +665,32 @@ export class JiraAdapter extends SourceOfTruthAdapter {
       this.config.teamField,
       this.config.sprintField,
       this.config.storyPointsField,
-    ]
-      .filter(Boolean)
-      .join(',');
+      this.config.acceptanceCriteriaField,
+    ].filter(Boolean);
 
-    const data = await this.request(
-      `/rest/api/3/search?jql=${encodeURIComponent(jql)}&maxResults=100&fields=${encodeURIComponent(fields)}`
-    );
-    return data?.issues ?? [];
+    const allIssues = [];
+    let nextPageToken = undefined;
+    const maxResults = 100;
+
+    while (true) {
+      const payload = { jql, fields, maxResults };
+      if (nextPageToken) payload.nextPageToken = nextPageToken;
+
+      const data = await this.request('/rest/api/3/search/jql', {
+        method: 'POST',
+        body: payload,
+      });
+      const issues = data?.issues ?? [];
+      allIssues.push(...issues);
+
+      if (!data?.nextPageToken || data?.isLast === true || issues.length === 0) {
+        break;
+      }
+      nextPageToken = data.nextPageToken;
+      if (allIssues.length >= 2000) break;
+    }
+
+    return allIssues;
   }
 
   async getTree(filters = {}) {
@@ -477,9 +699,10 @@ export class JiraAdapter extends SourceOfTruthAdapter {
     const pbis = [];
     const tasks = [];
 
-    for (const issue of issues) {
+    for (let i = 0; i < issues.length; i += 1) {
+      const issue = issues[i];
       const kind = this.classifyKind(issue);
-      const mapped = this.mapIssue(issue, kind);
+      const mapped = this.mapIssue(issue, kind, i);
       if (kind === 'feature') features.push(mapped);
       else if (kind === 'pbi') pbis.push(mapped);
       else tasks.push(mapped);
@@ -518,9 +741,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         body: { fields },
       });
     }
-    if (data.status) {
-      await this.applyStatusTransition(id, data.status);
-    }
+    await this.applyPostUpdateActions(id, data);
     const issue = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}`);
     return this.mapIssue(issue, 'feature');
   }
@@ -564,9 +785,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         body: { fields },
       });
     }
-    if (data.status) {
-      await this.applyStatusTransition(id, data.status);
-    }
+    await this.applyPostUpdateActions(id, data);
     const issue = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}`);
     return this.mapIssue(issue, 'pbi');
   }
@@ -613,9 +832,7 @@ export class JiraAdapter extends SourceOfTruthAdapter {
         body: { fields },
       });
     }
-    if (data.status) {
-      await this.applyStatusTransition(id, data.status);
-    }
+    await this.applyPostUpdateActions(id, data);
     const issue = await this.request(`/rest/api/3/issue/${encodeURIComponent(id)}`);
     return this.mapIssue(issue, 'task');
   }

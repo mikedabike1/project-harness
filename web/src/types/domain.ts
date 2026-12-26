@@ -22,6 +22,8 @@ export interface BaseWorkItem {
   sort_order: number;
   created_at?: string;
   updated_at?: string;
+  external_url?: string;
+  issue_type?: string;
 }
 
 export interface Task extends BaseWorkItem {
