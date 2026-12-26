@@ -262,4 +262,61 @@ describe('Project Harness REST API', () => {
       db.close();
     }
   });
+
+  it('supports labels, assignee/team/label filters, comments, and issue links', async () => {
+    const f = await req('POST', '/api/features', {
+      title: 'Labeled Feature',
+      assignee: 'Taylor',
+      team: 'Search',
+      labels: ['jira-sync', 'backend'],
+    });
+    assert.equal(f.status, 201);
+    const fid = f.json.feature.id;
+
+    // Labels update returns array
+    const patched = await req('PATCH', `/api/features/${fid}`, {
+      labels: ['jira-sync', 'frontend'],
+    });
+    assert.equal(patched.status, 200);
+    assert.deepEqual(patched.json.feature.labels, ['jira-sync', 'frontend']);
+
+    // Filter by assignee, team, label
+    const byAssignee = await req('GET', '/api/tree?assignee=Taylor');
+    assert.ok(byAssignee.json.features.some((x) => x.id === fid));
+    assert.ok(byAssignee.json.stats.assignees.includes('Taylor'));
+
+    const byTeam = await req('GET', '/api/tree?team=Search');
+    assert.ok(byTeam.json.features.some((x) => x.id === fid));
+
+    const byLabel = await req('GET', '/api/tree?label=frontend');
+    assert.ok(byLabel.json.features.some((x) => x.id === fid));
+    assert.ok(byLabel.json.stats.labels.includes('frontend'));
+
+    // Comments CRUD
+    const cPost = await req('POST', `/api/features/${fid}/comments`, { body: 'First comment' });
+    assert.equal(cPost.status, 201);
+    assert.equal(cPost.json.comment.body, 'First comment');
+
+    const cList = await req('GET', `/api/features/${fid}/comments`);
+    assert.equal(cList.status, 200);
+    assert.equal(cList.json.comments.length, 1);
+
+    // Issue Links CRUD
+    const lPost = await req('POST', `/api/features/${fid}/links`, {
+      targetKey: 'FEA-999',
+      type: 'Blocks',
+    });
+    assert.equal(lPost.status, 201);
+    const linkId = lPost.json.link.id;
+    assert.equal(lPost.json.link.targetKey, 'FEA-999');
+
+    const lList = await req('GET', `/api/features/${fid}/links`);
+    assert.equal(lList.status, 200);
+    assert.equal(lList.json.links.length, 1);
+
+    const lDel = await req('DELETE', `/api/features/${fid}/links/${linkId}`);
+    assert.equal(lDel.status, 200);
+
+    await req('DELETE', `/api/features/${fid}`);
+  });
 });

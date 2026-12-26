@@ -20,6 +20,9 @@ export function Toolbar({
   onClearFilters,
 }: ToolbarProps) {
   const iterations = stats?.iterations ?? [];
+  const teams = stats?.teams ?? [];
+  const assignees = stats?.assignees ?? [];
+  const labels = stats?.labels ?? [];
 
   return (
     <section className="toolbar" aria-label="Filters and summary">
@@ -115,6 +118,48 @@ export function Toolbar({
           {iterations.map((it) => (
             <option key={it} value={it}>
               {it}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="filter-select"
+          value={filters.assignee}
+          onChange={(e) => onFilterChange('assignee', e.target.value)}
+          aria-label="Filter by assignee"
+        >
+          <option value="">All assignees</option>
+          {assignees.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="filter-select"
+          value={filters.team}
+          onChange={(e) => onFilterChange('team', e.target.value)}
+          aria-label="Filter by team"
+        >
+          <option value="">All teams</option>
+          {teams.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="filter-select"
+          value={filters.label}
+          onChange={(e) => onFilterChange('label', e.target.value)}
+          aria-label="Filter by label"
+        >
+          <option value="">All labels</option>
+          {labels.map((l) => (
+            <option key={l} value={l}>
+              {l}
             </option>
           ))}
         </select>

@@ -169,6 +169,60 @@ function handleApiError(res, err) {
   return sendJson(res, 500, { error: 'Internal server error.' });
 }
 
+const SUB_ROUTE_KIND_MAP = {
+  features: 'feature',
+  pbis: 'pbi',
+  tasks: 'task',
+};
+
+async function handleSubRouteRequest(req, res, url, method, adapter) {
+  const commentsMatch = url.pathname.match(/^\/api\/(features|pbis|tasks)\/([^/]+)\/comments$/);
+  if (commentsMatch) {
+    const kind = SUB_ROUTE_KIND_MAP[commentsMatch[1]];
+    const id = decodeURIComponent(commentsMatch[2]);
+    if (method === 'GET') {
+      const comments = await adapter.listComments(kind, id);
+      return sendJson(res, 200, { comments });
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const comment = await adapter.addComment(kind, id, body.body ?? '');
+      return sendJson(res, 201, { comment });
+    }
+    return false;
+  }
+
+  const linksMatch = url.pathname.match(/^\/api\/(features|pbis|tasks)\/([^/]+)\/links$/);
+  if (linksMatch) {
+    const kind = SUB_ROUTE_KIND_MAP[linksMatch[1]];
+    const id = decodeURIComponent(linksMatch[2]);
+    if (method === 'GET') {
+      const links = await adapter.listIssueLinks(kind, id);
+      return sendJson(res, 200, { links });
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const link = await adapter.addIssueLink(kind, id, {
+        targetKey: body.targetKey ?? body.target_key ?? '',
+        type: body.type ?? body.link_type ?? 'Relates',
+      });
+      return sendJson(res, 201, { link });
+    }
+    return false;
+  }
+
+  const deleteLinkMatch = url.pathname.match(/^\/api\/(features|pbis|tasks)\/([^/]+)\/links\/([^/]+)$/);
+  if (deleteLinkMatch && method === 'DELETE') {
+    const kind = SUB_ROUTE_KIND_MAP[deleteLinkMatch[1]];
+    const id = decodeURIComponent(deleteLinkMatch[2]);
+    const linkId = decodeURIComponent(deleteLinkMatch[3]);
+    const result = await adapter.removeIssueLink(kind, id, linkId);
+    return sendJson(res, 200, result);
+  }
+
+  return false;
+}
+
 export async function handleApiRequest(req, res, url, adapter) {
   const method = req.method ?? 'GET';
   const pathname = url.pathname;
@@ -190,6 +244,9 @@ export async function handleApiRequest(req, res, url, adapter) {
     if (method === 'GET' && pathname === '/api/tree') {
       return await handleGetTree(res, url, adapter);
     }
+
+    const subHandled = await handleSubRouteRequest(req, res, url, method, adapter);
+    if (subHandled !== false) return subHandled;
 
     for (const config of RESOURCE_CONFIGS) {
       const handled = await handleResourceRequest(req, res, url, method, adapter, config);

@@ -588,4 +588,84 @@ describe('Source of Truth Adapters', () => {
     await adapter.getTree();
     assert.equal(searchCalls, 4);
   });
+
+  it('JiraAdapter maps labels/components and supports comments and issue links', async () => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, method: init.method ?? 'GET', body });
+
+      if (url.includes('/rest/api/3/issue/PH-1/comment') && (init.method ?? 'GET') === 'GET') {
+        return jsonResponse({
+          comments: [
+            {
+              id: 'c1',
+              author: { displayName: 'Alice' },
+              body: {
+                type: 'doc',
+                version: 1,
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Looks good!' }] }],
+              },
+              created: '2026-01-01T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.includes('/rest/api/3/issue/PH-1/comment') && init.method === 'POST') {
+        return jsonResponse(
+          { id: 'c2', author: { displayName: 'Bob' }, body: body.body, created: '2026-01-02T00:00:00Z' },
+          201
+        );
+      }
+      if (url.includes('/rest/api/3/issue/PH-1?fields=issuelinks')) {
+        return jsonResponse({
+          fields: {
+            issuelinks: [
+              {
+                id: 'l1',
+                type: { name: 'Blocks', outward: 'blocks', inward: 'is blocked by' },
+                outwardIssue: { key: 'PH-2', fields: { summary: 'Downstream' } },
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith('/rest/api/3/issueLink') && init.method === 'POST') {
+        return jsonResponse(null, 201);
+      }
+      if (url.endsWith('/rest/api/3/issueLink/l1') && init.method === 'DELETE') {
+        return jsonResponse(null, 204);
+      }
+      return jsonResponse({ error: `Unexpected URL: ${url}` }, 500);
+    };
+
+    const adapter = new JiraAdapter({
+      config: { baseUrl: 'https://example.atlassian.net', email: 'a@b.com', apiToken: 'tok', projectKey: 'PH' },
+      fetchImpl,
+    });
+
+    const comments = await adapter.listComments('feature', 'PH-1');
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].body, 'Looks good!');
+
+    const created = await adapter.addComment('feature', 'PH-1', 'Ship it');
+    assert.equal(created.id, 'c2');
+    assert.equal(created.body, 'Ship it');
+
+    const links = await adapter.listIssueLinks('feature', 'PH-1');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].targetKey, 'PH-2');
+    assert.equal(links[0].type, 'blocks');
+
+    await adapter.addIssueLink('feature', 'PH-1', { targetKey: 'PH-3', type: 'Relates' });
+    const linkPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/api/3/issueLink'));
+    assert.deepEqual(linkPost.body, {
+      type: { name: 'Relates' },
+      outwardIssue: { key: 'PH-1' },
+      inwardIssue: { key: 'PH-3' },
+    });
+
+    await adapter.removeIssueLink('feature', 'PH-1', 'l1');
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/rest/api/3/issueLink/l1')));
+  });
 });

@@ -106,6 +106,33 @@ export function migrate(db) {
 
   ensureColumn(db, 'tasks', 'team', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'tasks', 'iteration', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'features', 'labels', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'pbis', 'labels', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'tasks', 'labels', "TEXT NOT NULL DEFAULT '[]'");
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS comments (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_kind  TEXT NOT NULL,
+      item_id    TEXT NOT NULL,
+      author     TEXT NOT NULL DEFAULT 'Local User',
+      body       TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS issue_links (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_key TEXT NOT NULL,
+      target_key TEXT NOT NULL,
+      link_type  TEXT NOT NULL DEFAULT 'Relates',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_comments_item ON comments(item_kind, item_id);
+    CREATE INDEX IF NOT EXISTS idx_issue_links_source ON issue_links(source_key);
+    CREATE INDEX IF NOT EXISTS idx_issue_links_target ON issue_links(target_key);
+  `);
 }
 
 export function nowIso() {
@@ -147,16 +174,54 @@ function groupPbisByFeature(pbis, tasksByPbi) {
   return pbisByFeature;
 }
 
-function createItemFilter({ search = '', status = '', priority = '', iteration = '' }) {
+export function parseLabels(raw) {
+  if (Array.isArray(raw)) return raw.map((s) => String(s).trim()).filter(Boolean);
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed.map((s) => String(s).trim()).filter(Boolean) : [];
+      } catch {
+        return [];
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function createItemFilter({
+  search = '',
+  status = '',
+  priority = '',
+  iteration = '',
+  assignee = '',
+  team = '',
+  label = '',
+}) {
   const q = search.trim().toLowerCase();
   const iterFilter = iteration.trim().toLowerCase();
-  const hasAttributeFilter = Boolean(status || priority || iterFilter);
+  const assigneeFilter = assignee.trim().toLowerCase();
+  const teamFilter = team.trim().toLowerCase();
+  const labelFilter = label.trim().toLowerCase();
+  const hasAttributeFilter = Boolean(
+    status || priority || iterFilter || assigneeFilter || teamFilter || labelFilter
+  );
   const hasFilter = Boolean(q || hasAttributeFilter);
 
   const matches = (item) => {
+    const itemLabels = parseLabels(item.labels);
     if (priority && item.priority !== priority) return false;
     if (status && item.status !== status) return false;
     if (iterFilter && (item.iteration ?? '').trim().toLowerCase() !== iterFilter) return false;
+    if (assigneeFilter && (item.assignee ?? '').trim().toLowerCase() !== assigneeFilter) return false;
+    if (teamFilter && (item.team ?? '').trim().toLowerCase() !== teamFilter) return false;
+    if (labelFilter && !itemLabels.some((l) => l.toLowerCase() === labelFilter)) return false;
     if (!q) return true;
     const hay = [
       item.key,
@@ -166,6 +231,7 @@ function createItemFilter({ search = '', status = '', priority = '', iteration =
       item.assignee,
       item.team,
       item.iteration,
+      ...itemLabels,
     ]
       .filter(Boolean)
       .join(' ')
@@ -203,6 +269,16 @@ function collectUniqueValues(items, field) {
   return [...values].sort((a, b) => a.localeCompare(b));
 }
 
+function collectUniqueLabels(items) {
+  const values = new Set();
+  for (const item of items) {
+    for (const label of parseLabels(item.labels)) {
+      values.add(label);
+    }
+  }
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
+
 function computeWorkspaceStats({ features, pbis, tasks, standaloneCount }) {
   const allItems = [...features, ...pbis, ...tasks];
   return {
@@ -226,6 +302,8 @@ function computeWorkspaceStats({ features, pbis, tasks, standaloneCount }) {
     },
     iterations: collectUniqueValues(allItems, 'iteration'),
     teams: collectUniqueValues(allItems, 'team'),
+    assignees: collectUniqueValues(allItems, 'assignee'),
+    labels: collectUniqueLabels(allItems),
   };
 }
 
@@ -264,15 +342,19 @@ export function buildTreeFromCollections(
 }
 
 export function getWorkspaceTree(db, filters = {}) {
+  const hydrate = (row) => ({ ...row, labels: parseLabels(row.labels) });
   const features = db
     .prepare('SELECT * FROM features ORDER BY sort_order ASC, id ASC')
-    .all();
+    .all()
+    .map(hydrate);
   const pbis = db
     .prepare('SELECT * FROM pbis ORDER BY sort_order ASC, id ASC')
-    .all();
+    .all()
+    .map(hydrate);
   const tasks = db
     .prepare('SELECT * FROM tasks ORDER BY sort_order ASC, id ASC')
-    .all();
+    .all()
+    .map(hydrate);
 
   return buildTreeFromCollections({ features, pbis, tasks }, filters);
 }

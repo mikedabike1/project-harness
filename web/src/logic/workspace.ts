@@ -74,6 +74,12 @@ export function normalizeWorkItemPayload(
   if (kind === 'feature') {
     payload.target_date = raw.target_date === '' ? null : raw.target_date;
   }
+  if (raw.labels !== undefined) {
+    payload.labels = raw.labels
+      .split(',')
+      .map((l) => l.trim())
+      .filter(Boolean);
+  }
   return payload;
 }
 
