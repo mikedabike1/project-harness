@@ -32,6 +32,7 @@ export const JIRA_CONFIG = {
   teamField: process.env.JIRA_TEAM_FIELD ?? 'customfield_10001',
   storyPointsField: process.env.JIRA_STORY_POINTS_FIELD ?? 'customfield_10016',
   acceptanceCriteriaField: process.env.JIRA_ACCEPTANCE_CRITERIA_FIELD ?? '',
+  cacheTtlMs: Number.parseInt(process.env.JIRA_CACHE_TTL_MS ?? '15000', 10),
 };
 
 export const GITLAB_CONFIG = {

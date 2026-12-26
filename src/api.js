@@ -111,11 +111,14 @@ async function handleGetOptions(res, url, adapter) {
 }
 
 async function handleGetTree(res, url, adapter) {
+  const refreshParam = url.searchParams.get('refresh');
+  const refresh = refreshParam === '1' || refreshParam === 'true';
   const tree = await adapter.getTree({
     search: url.searchParams.get('search') ?? '',
     status: url.searchParams.get('status') ?? '',
     priority: url.searchParams.get('priority') ?? '',
     iteration: url.searchParams.get('iteration') ?? '',
+    refresh,
   });
   return sendJson(res, 200, { ...tree, source: adapter.getMetadata() });
 }

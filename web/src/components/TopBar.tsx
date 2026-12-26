@@ -3,11 +3,20 @@ import type { SourceMetadata, ViewMode, WorkItemKind } from '../types/domain';
 interface TopBarProps {
   source: SourceMetadata | null;
   view: ViewMode;
+  refreshing?: boolean;
+  onRefresh?: () => void;
   onChangeView: (view: ViewMode) => void;
   onCreate: (kind: WorkItemKind) => void;
 }
 
-export function TopBar({ source, view, onChangeView, onCreate }: TopBarProps) {
+export function TopBar({
+  source,
+  view,
+  refreshing = false,
+  onRefresh,
+  onChangeView,
+  onCreate,
+}: TopBarProps) {
   return (
     <header className="topbar">
       <div className="topbar-brand">
@@ -59,6 +68,17 @@ export function TopBar({ source, view, onChangeView, onCreate }: TopBarProps) {
       </nav>
 
       <div className="topbar-actions">
+        {onRefresh && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onRefresh}
+            disabled={refreshing}
+            title="Refresh from source of truth"
+          >
+            {refreshing ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        )}
         <button type="button" className="btn btn-secondary" onClick={() => onCreate('task')}>
           + Task
         </button>

@@ -29,12 +29,16 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   return data as T;
 }
 
-export async function fetchWorkspaceTree(filters: FilterState): Promise<TreeResponse> {
+export async function fetchWorkspaceTree(
+  filters: FilterState,
+  { refresh = false }: { refresh?: boolean } = {}
+): Promise<TreeResponse> {
   const params = new URLSearchParams();
   if (filters.search.trim()) params.set('search', filters.search.trim());
   if (filters.status) params.set('status', filters.status);
   if (filters.priority) params.set('priority', filters.priority);
   if (filters.iteration) params.set('iteration', filters.iteration);
+  if (refresh) params.set('refresh', '1');
   const query = params.toString();
   return apiRequest<TreeResponse>(`/api/tree${query ? `?${query}` : ''}`);
 }
