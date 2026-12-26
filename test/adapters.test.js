@@ -538,4 +538,54 @@ describe('Source of Truth Adapters', () => {
     const rankCall = calls.find((c) => c.url.endsWith('/rest/agile/1.0/issue/rank'));
     assert.deepEqual(rankCall.body, { issues: ['PH-12'], rankBeforeIssue: 'PH-11' });
   });
+
+  it('JiraAdapter caches reads within TTL, invalidates on writes, bypasses on refresh, and retries 429 with Retry-After', async () => {
+    let searchCalls = 0;
+    let firstAttempt = true;
+    const sleeps = [];
+
+    const fetchImpl = async (url, init = {}) => {
+      if (url.includes('/rest/api/3/search/jql')) {
+        searchCalls += 1;
+        if (firstAttempt) {
+          firstAttempt = false;
+          return new Response(JSON.stringify({ errorMessages: ['Rate limited'] }), {
+            status: 429,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
+          });
+        }
+        return jsonResponse({ issues: [], isLast: true });
+      }
+      if (url.endsWith('/rest/api/3/issue/PH-1') && init.method === 'DELETE') {
+        return jsonResponse(null, 204);
+      }
+      return jsonResponse({ error: `Unexpected URL: ${url}` }, 500);
+    };
+
+    const adapter = new JiraAdapter({
+      config: { baseUrl: 'https://example.atlassian.net', email: 'a@b.com', apiToken: 'tok', projectKey: 'PH' },
+      fetchImpl,
+      cacheTtlMs: 60_000,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await adapter.getTree();
+    assert.equal(searchCalls, 2);
+    assert.deepEqual(sleeps, [1000]);
+
+    // Second read hits cache
+    await adapter.getTree();
+    assert.equal(searchCalls, 2);
+
+    // Explicit refresh bypasses cache
+    await adapter.getTree({ refresh: true });
+    assert.equal(searchCalls, 3);
+
+    // Mutation invalidates cache
+    await adapter.deleteTask('PH-1');
+    await adapter.getTree();
+    assert.equal(searchCalls, 4);
+  });
 });

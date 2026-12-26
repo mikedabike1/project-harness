@@ -64,6 +64,8 @@ export function AppContainer() {
       <TopBar
         source={workspace.source}
         view={view}
+        refreshing={workspace.refreshing}
+        onRefresh={() => void workspace.refreshTree(undefined, { forceRefresh: true })}
         onChangeView={setView}
         onCreate={(kind) => openCreateDrawer(kind)}
       />
